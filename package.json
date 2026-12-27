@@ -1,6 +1,6 @@
 {
   "name": "webgpu-plot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "WebGPU-accelerated 2D and 3D plotting with a MATLAB-like API (plot, subplot, surf, mesh, contour, ...)",
   "type": "module",
   "main": "./dist/webgpu-plot.js",
@@ -16,7 +16,9 @@
     "./package.json": "./package.json"
   },
   "sideEffects": false,
-  "workspaces": ["site"],
+  "workspaces": [
+    "site"
+  ],
   "files": [
     "dist/webgpu-plot.js",
     "dist/webgpu-plot.js.map",
@@ -42,7 +44,15 @@
     "prepublishOnly": "npm run typecheck && npm run build",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
-  "keywords": ["webgpu", "plot", "chart", "3d", "surface", "visualization", "matlab-like"],
+  "keywords": [
+    "webgpu",
+    "plot",
+    "chart",
+    "3d",
+    "surface",
+    "visualization",
+    "matlab-like"
+  ],
   "author": "Ion Krutov <ionkrutov@gmail.com>",
   "license": "MIT",
   "publishConfig": {
@@ -59,7 +69,12 @@
     "@types/opentype.js": "^1.3.9",
     "@webgpu/types": "^0.1.69"
   },
-  "repository": { "type": "git", "url": "git+https://github.com/ionkrutov/webgpu_plot.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ionkrutov/webgpu_plot.git"
+  },
   "homepage": "https://github.com/ionkrutov/webgpu_plot#readme",
-  "bugs": { "url": "https://github.com/ionkrutov/webgpu_plot/issues" }
+  "bugs": {
+    "url": "https://github.com/ionkrutov/webgpu_plot/issues"
+  }
 }
