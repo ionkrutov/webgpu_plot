@@ -71,65 +71,52 @@ struct SeriesVOut {
 // ---------------------------------------------------------------------------
 // Compute shader: GPU-side line quad generation.
 // One thread per decimated segment → outputs 2 triangles (6 verts × 6 floats).
-// Raw x/y data is uploaded once; only the 80-byte uniform changes on pan/zoom.
+// Raw x/y data is uploaded once; pan/zoom only rewrites the shared per-axes View uniform.
 // ---------------------------------------------------------------------------
 export const computeShaderCode = `
+struct View {
+    xMin:    f32, xMax:    f32, yMin:    f32, yMax:    f32,  //  0
+    plotX0:  f32, plotX1:  f32, plotY0:  f32, plotY1:  f32,  // 16
+    canvasW: f32, canvasH: f32, texScale: f32, _pad:   f32,  // 32
+}                                                             // = 48 bytes
+
 struct SeriesParams {
-    xMin:      f32, xMax:      f32, yMin:      f32, yMax:      f32,  // 0
-    plotX0:    f32, plotX1:    f32, plotY0:    f32, plotY1:    f32,  // 16
-    canvasW:   f32, canvasH:   f32, lineHalfW: f32, r:         f32,  // 32
-    g:         f32, b:         f32, a:         f32, _pad1:     f32,  // 48
-    startI:    u32, stride:    u32, numSegs:   u32, _pad2:     u32,  // 64
-}                                                                     // = 80 bytes
+    lineHalfW: f32, r:         f32, g:         f32, b:         f32,  // 0
+    a:         f32, _pad1:     f32, _pad2:     f32, _pad3:     f32,  // 16
+    _u0:       u32, _u1:       u32, _u2:       u32, _pad4:     u32,  // 32
+}                                                                     // = 48 bytes
 
 @group(0) @binding(0) var<uniform>            p:   SeriesParams;
 @group(0) @binding(1) var<storage, read>      pts: array<f32>;       // x0,y0,x1,y1,...
 @group(0) @binding(2) var<storage, read_write> out: array<f32>;       // 6 verts*6 floats / seg
+@group(0) @binding(3) var<storage, read>       info: array<u32>;      // [startI, stride, numSegs] from csRange
+@group(0) @binding(6) var<uniform>             view: View;            // shared per axes
 
-@compute @workgroup_size(64)
-fn csMain(@builtin(global_invocation_id) gid: vec3u) {
-    let si   = gid.x;
-    let base = si * 36u;
-    if (si >= p.numSegs) { return; }
+fn zeroSeg(base: u32) {
+    for (var k = 0u; k < 36u; k++) { out[base + k] = 0.0; }
+}
 
-    let nPts = arrayLength(&pts) / 2u;
-    let iA   = p.startI + si * p.stride;
-    let iB   = min(iA + p.stride, nPts - 1u);
-    if (iA >= nPts) { return; }
-
-    let xa = pts[iA * 2u];  let ya = pts[iA * 2u + 1u];
-    let xb = pts[iB * 2u];  let yb = pts[iB * 2u + 1u];
-
+// Writes one segment quad into output slot "slot" (zeros when culled or degenerate).
+fn writeSeg(slot: u32, xa: f32, ya: f32, xb: f32, yb: f32) {
+    let base = slot * 36u;
     // Cull: both endpoints on same side of view, or either endpoint is a NaN/Inf gap marker (|v| > 1e37)
-    let degenerate = (xa < p.xMin && xb < p.xMin) || (xa > p.xMax && xb > p.xMax) ||
-                     (ya < p.yMin && yb < p.yMin) || (ya > p.yMax && yb > p.yMax) ||
+    let degenerate = (xa < view.xMin && xb < view.xMin) || (xa > view.xMax && xb > view.xMax) ||
+                     (ya < view.yMin && yb < view.yMin) || (ya > view.yMax && yb > view.yMax) ||
                      abs(xa) > 1e37 || abs(ya) > 1e37 || abs(xb) > 1e37 || abs(yb) > 1e37;
-    if (degenerate) {
-        for (var v = 0u; v < 6u; v++) {
-            out[base + v*6u] = 0.0; out[base + v*6u+1u] = 0.0;
-            out[base + v*6u+2u] = 0.0; out[base + v*6u+3u] = 0.0; out[base + v*6u+4u] = 0.0; out[base + v*6u+5u] = 0.0;
-        }
-        return;
-    }
+    if (degenerate) { zeroSeg(base); return; }
 
-    let hw = p.canvasW * 0.5;  let hh = p.canvasH * 0.5;
-    let xr = p.xMax - p.xMin;  let yr = p.yMax - p.yMin;
+    let hw = view.canvasW * 0.5;  let hh = view.canvasH * 0.5;
+    let xr = view.xMax - view.xMin;  let yr = view.yMax - view.yMin;
 
     // Data → clip → pixel space
-    let ax  = (p.plotX0 + (xa - p.xMin) / xr * (p.plotX1 - p.plotX0) + 1.0) * hw;
-    let ay  = (1.0 - (p.plotY0 + (ya - p.yMin) / yr * (p.plotY1 - p.plotY0))) * hh;
-    let bx  = (p.plotX0 + (xb - p.xMin) / xr * (p.plotX1 - p.plotX0) + 1.0) * hw;
-    let by_ = (1.0 - (p.plotY0 + (yb - p.yMin) / yr * (p.plotY1 - p.plotY0))) * hh;
+    let ax  = (view.plotX0 + (xa - view.xMin) / xr * (view.plotX1 - view.plotX0) + 1.0) * hw;
+    let ay  = (1.0 - (view.plotY0 + (ya - view.yMin) / yr * (view.plotY1 - view.plotY0))) * hh;
+    let bx  = (view.plotX0 + (xb - view.xMin) / xr * (view.plotX1 - view.plotX0) + 1.0) * hw;
+    let by_ = (1.0 - (view.plotY0 + (yb - view.yMin) / yr * (view.plotY1 - view.plotY0))) * hh;
 
     let dx = bx - ax;  let dy = by_ - ay;
     let segLen = sqrt(dx*dx + dy*dy);
-    if (segLen < 1e-6) {
-        for (var v = 0u; v < 6u; v++) {
-            out[base + v*6u] = 0.0; out[base + v*6u+1u] = 0.0;
-            out[base + v*6u+2u] = 0.0; out[base + v*6u+3u] = 0.0; out[base + v*6u+4u] = 0.0; out[base + v*6u+5u] = 0.0;
-        }
-        return;
-    }
+    if (segLen < 1e-6) { zeroSeg(base); return; }
 
     let ux = dx / segLen;  let uy = dy / segLen;
     let nx = -uy * p.lineHalfW;  let ny = ux * p.lineHalfW;
@@ -151,6 +138,71 @@ fn csMain(@builtin(global_invocation_id) gid: vec3u) {
     out[base+24u] = p2x; out[base+25u] = p2y; out[base+26u] = r; out[base+27u] = g; out[base+28u] = b; out[base+29u] = a;
     out[base+30u] = p3x; out[base+31u] = p3y; out[base+32u] = r; out[base+33u] = g; out[base+34u] = b; out[base+35u] = a;
 }
+
+fn isGap(x: f32, y: f32) -> bool { return abs(x) > 1e37 || abs(y) > 1e37; }
+
+// First index of column c when [0, count) is split into cols equal parts (no u32 overflow).
+fn colStart(c: u32, count: u32, cols: u32) -> u32 {
+    return (count / cols) * c + ((count % cols) * c) / cols;
+}
+
+@compute @workgroup_size(64)
+fn csMain(@builtin(global_invocation_id) gid: vec3u) {
+    let si = gid.x;
+    if (si >= info[2]) { return; }
+    let nPts = arrayLength(&pts) / 2u;
+
+    if (info[3] == 0u) {
+        // Raw path: one thread per (strided) segment.
+        let iA = info[0] + si * info[1];
+        let iB = min(iA + info[1], nPts - 1u);
+        if (iA >= nPts) { zeroSeg(si * 36u); return; }
+        writeSeg(si, pts[iA * 2u], pts[iA * 2u + 1u], pts[iB * 2u], pts[iB * 2u + 1u]);
+        return;
+    }
+
+    // Min/max decimation: one thread per pixel column (info[2] columns over info[1] points).
+    // Slots 4*si..4*si+3: boundary connector, then first -> a -> b -> last, where a/b are the
+    // column's min and max y ordered by index.
+    let slot = si * 4u;
+    let i0 = info[0] + colStart(si, info[1], info[2]);
+    let i1 = min(info[0] + colStart(si + 1u, info[1], info[2]), nPts);
+
+    if (si > 0u && i0 > 0u) {
+        let a = i0 - 1u;
+        writeSeg(slot, pts[a * 2u], pts[a * 2u + 1u], pts[i0 * 2u], pts[i0 * 2u + 1u]);
+    } else {
+        zeroSeg(slot * 36u);
+    }
+
+    var gc = 0u;                       // gaps seen so far; equal counts mean "same run"
+    var fi = 0xffffffffu; var fg = 0u; // first valid
+    var li = 0xffffffffu; var lg = 0u; // last valid
+    var mi = 0u; var mg = 0u; var my = 3.0e38;   // min y
+    var Mi = 0u; var Mg = 0u; var My = -3.0e38;  // max y
+    for (var i = i0; i < i1; i++) {
+        let x = pts[i * 2u]; let y = pts[i * 2u + 1u];
+        if (isGap(x, y)) { gc++; continue; }
+        if (fi == 0xffffffffu) { fi = i; fg = gc; }
+        li = i; lg = gc;
+        if (y < my) { my = y; mi = i; mg = gc; }
+        if (y > My) { My = y; Mi = i; Mg = gc; }
+    }
+    if (fi == 0xffffffffu) {
+        zeroSeg((slot + 1u) * 36u); zeroSeg((slot + 2u) * 36u); zeroSeg((slot + 3u) * 36u);
+        return;
+    }
+    var ai = mi; var ag = mg; var bi = Mi; var bg = Mg;
+    if (bi < ai) { ai = Mi; ag = Mg; bi = mi; bg = mg; }
+
+    let fx = pts[fi * 2u]; let fy = pts[fi * 2u + 1u];
+    let ax = pts[ai * 2u]; let ay = pts[ai * 2u + 1u];
+    let bx = pts[bi * 2u]; let bY = pts[bi * 2u + 1u];
+    let lx = pts[li * 2u]; let ly = pts[li * 2u + 1u];
+    if (fg == ag) { writeSeg(slot + 1u, fx, fy, ax, ay); } else { zeroSeg((slot + 1u) * 36u); }
+    if (ag == bg) { writeSeg(slot + 2u, ax, ay, bx, bY); } else { zeroSeg((slot + 2u) * 36u); }
+    if (bg == lg) { writeSeg(slot + 3u, bx, bY, lx, ly); } else { zeroSeg((slot + 3u) * 36u); }
+}
 `;
 
 // ---------------------------------------------------------------------------
@@ -169,29 +221,28 @@ fn csMain(@builtin(global_invocation_id) gid: vec3u) {
 //   [10..13] edgeR,edgeG,edgeB,edgeA  — edge colour + alpha
 //   [14]     shapeId              — bitcast u32 → f32 marker shape identifier
 //
-// MarkerParams uniform (112 bytes):
-//   f[0..3]  xMin,xMax,yMin,yMax
-//   f[4..7]  plotX0,plotX1,plotY0,plotY1
-//   f[8..11] canvasW_css, canvasH_css, ssaaScale, outerR_css
-//   f[12..15] innerR_css, faceR,faceG,faceB
-//   f[16..19] faceA, edgeR,edgeG,edgeB
-//   u[20..23] startI, stride, numPoints, edgeA_as_f32_at_byte92  (edgeA stored as f)
-//   u[24]    shapeId   u[25..27] _pad
+// Per-marker style lives in MarkerParams (64 bytes); the view (limits, plot rect, canvas size,
+// ssaa scale) comes from the shared View uniform at binding 6.
 // ---------------------------------------------------------------------------
 export const markerComputeShaderCode = `
+struct View {
+    xMin:    f32, xMax:    f32, yMin:    f32, yMax:    f32,  //  0
+    plotX0:  f32, plotX1:  f32, plotY0:  f32, plotY1:  f32,  // 16
+    canvasW: f32, canvasH: f32, texScale: f32, _pad:   f32,  // 32
+}                                                             // = 48 bytes
+
 struct MarkerParams {
-    xMin:      f32, xMax:      f32, yMin:     f32, yMax:     f32,   //  0
-    plotX0:    f32, plotX1:    f32, plotY0:   f32, plotY1:   f32,   // 16
-    canvasW:   f32, canvasH:   f32, ssaa:     f32, outerR:   f32,   // 32
-    innerR:    f32, faceR:     f32, faceG:    f32, faceB:    f32,   // 48
-    faceA:     f32, edgeR:     f32, edgeG:    f32, edgeB:    f32,   // 64
-    startI:    u32, stride:    u32, numPts:   u32, edgeA:    f32,   // 80
-    shapeId:   u32, _p0:       u32, _p1:      u32, _p2:      u32,   // 96
-}                                                                    // = 112 bytes
+    outerR:    f32, innerR:    f32, faceR:    f32, faceG:    f32,   //  0
+    faceB:     f32, faceA:     f32, edgeR:    f32, edgeG:    f32,   // 16
+    edgeB:     f32, _u0:       u32, _u1:      u32, _u2:      u32,   // 32
+    edgeA:     f32, shapeId:   u32, _p1:      u32, _p2:      u32,   // 48
+}                                                                    // = 64 bytes
 
 @group(0) @binding(0) var<uniform>             mp:  MarkerParams;
 @group(0) @binding(1) var<storage, read>       pts: array<f32>;    // x0,y0,x1,y1,...
 @group(0) @binding(2) var<storage, read_write> out: array<f32>;    // 6 verts * 15 floats / marker
+@group(0) @binding(3) var<storage, read>       info: array<u32>;   // [startI, stride, numPts] from csRange
+@group(0) @binding(6) var<uniform>             view: View;         // shared per axes
 
 const VERTS: u32 = 6u;
 const FPV:   u32 = 15u;   // floats per vertex
@@ -200,10 +251,10 @@ const FPM:   u32 = 90u;   // floats per marker = VERTS * FPV
 @compute @workgroup_size(64)
 fn csMarker(@builtin(global_invocation_id) gid: vec3u) {
     let wi = gid.x;
-    if (wi >= mp.numPts) { return; }
+    if (wi >= info[2]) { return; }
 
     let nPts  = arrayLength(&pts) / 2u;
-    let dataI = mp.startI + wi * mp.stride;
+    let dataI = info[0] + wi * info[1];
     if (dataI >= nPts) { return; }
 
     let base = wi * FPM;
@@ -212,25 +263,25 @@ fn csMarker(@builtin(global_invocation_id) gid: vec3u) {
     let yd = pts[dataI * 2u + 1u];
 
     // Cull: point outside data view → write degenerate (zero) quad
-    if (xd < mp.xMin || xd > mp.xMax || yd < mp.yMin || yd > mp.yMax) {
+    if (xd < view.xMin || xd > view.xMax || yd < view.yMin || yd > view.yMax) {
         for (var i = 0u; i < FPM; i++) { out[base + i] = 0.0; }
         return;
     }
 
-    let hw = mp.canvasW * 0.5;
-    let hh = mp.canvasH * 0.5;
-    let xr = mp.xMax - mp.xMin;
-    let yr = mp.yMax - mp.yMin;
+    let hw = view.canvasW * 0.5;
+    let hh = view.canvasH * 0.5;
+    let xr = view.xMax - view.xMin;
+    let yr = view.yMax - view.yMin;
 
     // Data → CSS pixel space (origin: top-left, Y down)
-    let cx = (mp.plotX0 + (xd - mp.xMin) / xr * (mp.plotX1 - mp.plotX0) + 1.0) * hw;
-    let cy = (1.0 - (mp.plotY0 + (yd - mp.yMin) / yr * (mp.plotY1 - mp.plotY0))) * hh;
+    let cx = (view.plotX0 + (xd - view.xMin) / xr * (view.plotX1 - view.plotX0) + 1.0) * hw;
+    let cy = (1.0 - (view.plotY0 + (yd - view.yMin) / yr * (view.plotY1 - view.plotY0))) * hh;
 
     // Centre and radii in SSAA framebuffer pixels
-    let cxS    = cx * mp.ssaa;
-    let cyS    = cy * mp.ssaa;
-    let outerS = mp.outerR * mp.ssaa;
-    let innerS = mp.innerR * mp.ssaa;   // negative means hollow
+    let cxS    = cx * view.texScale;
+    let cyS    = cy * view.texScale;
+    let outerS = mp.outerR * view.texScale;
+    let innerS = mp.innerR * view.texScale;   // negative means hollow
 
     // Bounding quad: extend by edge-band half-width so the full edge ring is rasterised.
     // The edge band spans [outerS-ew, outerS+ew]; without padding the outer half is clipped.
@@ -246,7 +297,7 @@ fn csMarker(@builtin(global_invocation_id) gid: vec3u) {
     let sid = f32(mp.shapeId);
 
     // Per-vertex offset from marker centre in SSAA pixels (used as SDF input in fragment shader)
-    let QR = qr * mp.ssaa;
+    let QR = qr * view.texScale;
     var lx = array<f32, 6>(-QR, -QR, QR,  -QR, QR, QR);
     var ly = array<f32, 6>(-QR,  QR, QR,  -QR, QR, -QR);
 
@@ -511,34 +562,39 @@ fn sdfStar6(p: vec2f, R: f32, rf: f32) -> f32 {
 // DashedParams uniform (128 bytes) — same layout as before.
 // ---------------------------------------------------------------------------
 export const dashedComputeShaderCode = `
-struct DashedParams {
+struct View {
     xMin:    f32, xMax:    f32, yMin:    f32, yMax:    f32,  //  0
     plotX0:  f32, plotX1:  f32, plotY0:  f32, plotY1:  f32,  // 16
-    canvasW: f32, canvasH: f32, halfW:   f32, r:       f32,  // 32
-    g:       f32, b:       f32, a:       f32, _p1:     f32,  // 48
-    startI:  u32, stride:  u32, numSegs: u32, maxQuads:u32,  // 64
-    patLen:  u32, _p2:     u32, _p3:     u32, _p4:     u32,  // 80
-    pattern: array<f32, 8>,                                   // 96
-}                                                             // = 128 bytes
+    canvasW: f32, canvasH: f32, texScale: f32, _pad:   f32,  // 32
+}                                                             // = 48 bytes
+
+struct DashedParams {
+    halfW:   f32, r:       f32, g:       f32, b:       f32,  //  0
+    a:       f32, _p1:     f32, _u0:     u32, _u1:     u32,  // 16
+    _u2:     u32, maxQuads:u32, patLen:  u32, _p2:     u32,  // 32
+    pattern: array<f32, 8>,                                   // 48
+}                                                             // = 80 bytes
 
 @group(0) @binding(0) var<uniform>             dp:       DashedParams;
 @group(0) @binding(1) var<storage, read>       pts:      array<f32>;           // x0,y0,x1,y1,...
 @group(0) @binding(2) var<storage, read_write> out:      array<f32>;           // 30 floats per quad
 @group(0) @binding(3) var<storage, read_write> drawArgs: array<u32>;           // [vtxCount,1,0,0]
+@group(0) @binding(4) var<storage, read>       info:     array<u32>;           // [startI, stride, numSegs] from csRange
+@group(0) @binding(6) var<uniform>             view:     View;                 // shared per axes
 
 @compute @workgroup_size(1)
 fn csDashed() {
     let nPts = arrayLength(&pts) / 2u;
-    let hw = dp.canvasW * 0.5;
-    let hh = dp.canvasH * 0.5;
-    let xr = dp.xMax - dp.xMin;
-    let yr = dp.yMax - dp.yMin;
+    let hw = view.canvasW * 0.5;
+    let hh = view.canvasH * 0.5;
+    let xr = view.xMax - view.xMin;
+    let yr = view.yMax - view.yMin;
     // Guard against degenerate view (prevents division by zero)
     if (xr < 1e-30 || yr < 1e-30) { drawArgs[0] = 0u; drawArgs[1] = 1u; drawArgs[2] = 0u; drawArgs[3] = 0u; return; }
 
     let PAD  = dp.halfW + 2.0;
-    let bxMn = -PAD;          let bxMx = dp.canvasW + PAD;
-    let byMn = -PAD;          let byMx = dp.canvasH + PAD;
+    let bxMn = -PAD;          let bxMx = view.canvasW + PAD;
+    let byMn = -PAD;          let byMx = view.canvasH + PAD;
 
     // Dash phase state — preserved across ALL segments (key fix vs. per-segment restart)
     var patIdx:    u32  = 0u;
@@ -546,9 +602,9 @@ fn csDashed() {
     var dashOn:    bool = true;
     var slot:      u32  = 0u;
 
-    for (var si = 0u; si < dp.numSegs; si++) {
-        let iA = dp.startI + si * dp.stride;
-        let iB = min(iA + dp.stride, nPts - 1u);
+    for (var si = 0u; si < info[2]; si++) {
+        let iA = info[0] + si * info[1];
+        let iB = min(iA + info[1], nPts - 1u);
         if (iA >= nPts || iA >= iB) { continue; }
 
         let xa = pts[iA * 2u]; let ya = pts[iA * 2u + 1u];
@@ -558,10 +614,10 @@ fn csDashed() {
         if (abs(xa) > 1e37 || abs(ya) > 1e37 || abs(xb) > 1e37 || abs(yb) > 1e37) { continue; }
 
         // Data → CSS pixel space (same formula as solid-line compute shader)
-        let pax = (dp.plotX0 + (xa - dp.xMin) / xr * (dp.plotX1 - dp.plotX0) + 1.0) * hw;
-        let pay = (1.0 - (dp.plotY0 + (ya - dp.yMin) / yr * (dp.plotY1 - dp.plotY0))) * hh;
-        let pbx = (dp.plotX0 + (xb - dp.xMin) / xr * (dp.plotX1 - dp.plotX0) + 1.0) * hw;
-        let pby = (1.0 - (dp.plotY0 + (yb - dp.yMin) / yr * (dp.plotY1 - dp.plotY0))) * hh;
+        let pax = (view.plotX0 + (xa - view.xMin) / xr * (view.plotX1 - view.plotX0) + 1.0) * hw;
+        let pay = (1.0 - (view.plotY0 + (ya - view.yMin) / yr * (view.plotY1 - view.plotY0))) * hh;
+        let pbx = (view.plotX0 + (xb - view.xMin) / xr * (view.plotX1 - view.plotX0) + 1.0) * hw;
+        let pby = (1.0 - (view.plotY0 + (yb - view.yMin) / yr * (view.plotY1 - view.plotY0))) * hh;
 
         let ddx = pbx - pax; let ddy = pby - pay;
         let segLen = sqrt(ddx * ddx + ddy * ddy);
@@ -640,3 +696,75 @@ fn csDashed() {
 }
 `;
 
+
+/**
+ * Decides which points of a series are visible: binary search over x (sorted series only),
+ * then the stride that keeps the item count under `cap`. Writes
+ *   info[0..2]  startI, stride, items
+ *   info[4..7]  draw args   (items * vertsPer, 1, 0, 0)
+ *   info[8..10] dispatch args (ceil(items / 64), 1, 1)
+ * so the CPU never needs to know how many points are on screen.
+ */
+export const rangeComputeShaderCode = `
+struct View {
+    xMin:    f32, xMax:    f32, yMin:    f32, yMax:    f32,  //  0
+    plotX0:  f32, plotX1:  f32, plotY0:  f32, plotY1:  f32,  // 16
+    canvasW: f32, canvasH: f32, texScale: f32, _pad:   f32,  // 32
+}                                                             // = 48 bytes
+
+struct RangeParams {
+    cap:   u32, sorted:   u32, extra: u32, vertsPer: u32,   //  0
+    n:     u32, decim:    u32, _p2:   u32, _p3:       u32,  // 16
+}                                                            // = 32 bytes
+
+@group(0) @binding(0) var<uniform>             rp:   RangeParams;
+@group(0) @binding(1) var<storage, read>       pts:  array<f32>;   // x0,y0,x1,y1,...
+@group(0) @binding(2) var<storage, read_write> info: array<u32>;
+@group(0) @binding(6) var<uniform>             view: View;
+
+@compute @workgroup_size(1)
+fn csRange() {
+    let n = rp.n;   // the buffer is padded for empty series, so arrayLength() is not reliable
+    var start = 0u;
+    var end   = select(0u, n - 1u, n > 0u);
+    if (rp.sorted != 0u && n > 0u) {
+        var lo = 0u; var hi = n;
+        while (lo < hi) {
+            let mid = (lo + hi) >> 1u;
+            if (pts[mid * 2u] < view.xMin) { lo = mid + 1u; } else { hi = mid; }
+        }
+        start = select(0u, lo - 1u, lo > 0u);
+        lo = 0u; hi = n;
+        while (lo < hi) {
+            let mid = (lo + hi) >> 1u;
+            if (pts[mid * 2u] <= view.xMax) { lo = mid + 1u; } else { hi = mid; }
+        }
+        end = min(n - 1u, lo);
+    }
+
+    // extra = 0: items are segments (need 2 points); extra = 1: items are points
+    var items  = 0u;
+    var stride = 1u;
+    var mode   = 0u;
+    var verts  = 0u;
+    if (n >= 2u - rp.extra && end >= start) {
+        let visible = end - start + rp.extra;
+        if (visible > 0u) {
+            // Dense sorted lines: one min/max column per pixel (4 segments each) instead of skipping points.
+            let plotPx = u32(max(view.canvasW * (view.plotX1 - view.plotX0) * 0.5, 1.0));
+            let cols = min(plotPx, rp.cap / 4u);
+            if (rp.decim != 0u && rp.sorted != 0u && cols > 0u && visible > 4u * cols) {
+                mode = 1u; items = cols; stride = end - start + 1u;
+                verts = cols * 4u * rp.vertsPer;
+            } else {
+                stride = max(1u, (visible + rp.cap - 1u) / rp.cap);
+                items  = (visible + stride - 1u) / stride;
+                verts  = items * rp.vertsPer;
+            }
+        }
+    }
+    info[0] = start; info[1] = stride; info[2] = items; info[3] = mode;
+    info[4] = verts; info[5] = 1u; info[6] = 0u; info[7] = 0u;
+    info[8] = (items + 63u) / 64u; info[9] = 1u; info[10] = 1u;
+}
+`;

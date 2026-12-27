@@ -10,10 +10,8 @@ import { Axes } from "./axes.js";
 import type { HoldState, LegendLocation } from "./axes.js";
 import { Axes3D } from "./axes3d.js";
 import type { Contour3D, Line3D, Scatter3D, Surface3D } from "./artists3d.js";
-import { contourData } from "./args3d.js";
-import { buildLut, lookup } from "./colormap.js";
+import type { Contour2D } from "./contour2d.js";
 import type { ColormapName } from "./colormap.js";
-import { parseColor } from "./format.js";
 import { Figure } from "./figure.js";
 import { Plotter } from "./plotter.js";
 import type { Line } from "./line.js";
@@ -75,7 +73,7 @@ export function tiledlayout(rows: number, cols: number): Figure { return gcf().t
 export function nexttile(p?: number | readonly number[]): Axes { return gcf().nexttile(p); }
 export function sgtitle(text: string): Figure { return gcf().sgtitle(text); }
 
-/** Plots into the current axes; see Axes.plot() for the accepted arguments. */
+/** Plots into the current axes; see Axes2D.plot() for the accepted arguments. */
 export function plot(...args: unknown[]): Line[] { return gcf().gca2d().plot(...args); }
 export function scatter(x: AxisData, y: AxisData, ...rest: unknown[]): Line[] { return gcf().gca2d().scatter(x, y, ...rest); }
 
@@ -128,30 +126,7 @@ export function mesh(...args: unknown[]): Surface3D { return gca3().mesh(...args
 export function contour3(...args: unknown[]): Contour3D { return gca3().contour3(...args); }
 
 /** contour(Z [, levels]), contour(X, Y, Z [, levels] [, { Colormap, Color, LineWidth }]): 2-D contour lines. */
-export function contour(...args: unknown[]): Line[] {
-    const { levels, segments, rest } = contourData(args);
-    const o = (rest[0] ?? {}) as Record<string, unknown>;
-    let cmap: ColormapName | readonly RGB[] = 'parula', fixed: RGB | null = null, width = 1;
-    for (const [k, v] of Object.entries(o)) {
-        switch (k.toLowerCase()) {
-            case 'colormap': cmap = v as ColormapName | readonly RGB[]; break;
-            case 'color': fixed = parseColor(v as string | number[]).slice(0, 3) as RGB; break;
-            case 'linewidth': width = +(v as number); break;
-            default: throw new Error(`contour: unknown property "${k}"`);
-        }
-    }
-    const lut = buildLut(cmap), rgb = [0, 0, 0];
-    const lo = levels[0] ?? 0, hi = levels[levels.length - 1] ?? 1;
-    const series = levels.flatMap((level, k) => {
-        const seg = segments[k]!;
-        if (seg.length === 0) return [];
-        const x: number[] = [], y: number[] = [];
-        for (let i = 0; i + 3 < seg.length; i += 4) x.push(seg[i]!, seg[i + 2]!, NaN), y.push(seg[i + 1]!, seg[i + 3]!, NaN);
-        lookup(lut, level, lo, hi, rgb, 0);
-        return [{ x, y, color: fixed ?? [rgb[0]!, rgb[1]!, rgb[2]!] as RGB, lineWidth: width }];
-    });
-    return series.length > 0 ? gcf().gca2d().plot(series) : [];
-}
+export function contour(...args: unknown[]): Contour2D { return gcf().gca2d().contour(...args); }
 
 function axes3(fn: string): Axes3D {
     const a = gca();

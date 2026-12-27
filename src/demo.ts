@@ -38,7 +38,7 @@ const ax2 = gca();
 
 // 3) 200k-point random walk with NaN gaps and an explicit x range
 subplot(2, 2, [3, 4]);
-const n = 200_000;
+const n = 2_000_000;
 const y = new Float32Array(n);
 let acc = 0;
 for (let i = 0; i < n; i++) { acc += Math.random() - 0.5; y[i] = i % 50_000 === 0 && i > 0 ? NaN : acc; }

@@ -1,4 +1,4 @@
-import { contourLevels, contourSegments } from "./contour.js";
+import { contourLevels } from "./contour.js";
 import { parseColor, parseFormat } from "./format.js";
 import { isData, markerShapeOf, normalizeProps } from "./plot-args.js";
 import type { LineProps } from "./plot-args.js";
@@ -181,11 +181,10 @@ export function parseGridArgs(fn: string, args: readonly unknown[], contour: boo
     return { x: full(X, 'X', 'x'), y: full(Y, 'Y', 'y'), z: Z.d, c, rows, cols, levels, rest };
 }
 
-/** Contour segments per level for contour()/contour3() arguments. */
-export function contourData(args: readonly unknown[]): { levels: number[]; segments: number[][]; rest: unknown[] } {
-    const g = parseGridArgs('contour', args, true);
+/** Grid and level values of contour()/contour3() arguments. */
+export function parseContourArgs(args: readonly unknown[]): { grid: GridSpec; levels: number[] } {
+    const grid = parseGridArgs('contour', args, true);
     let zmin = Infinity, zmax = -Infinity;
-    for (const v of g.z) if (Number.isFinite(v)) { if (v < zmin) zmin = v; if (v > zmax) zmax = v; }
-    const levels = contourLevels(zmin, zmax, g.levels);
-    return { levels, segments: levels.map(l => contourSegments(g, l)), rest: g.rest };
+    for (const v of grid.z) if (Number.isFinite(v)) { if (v < zmin) zmin = v; if (v > zmax) zmax = v; }
+    return { grid, levels: contourLevels(zmin, zmax, grid.levels) };
 }

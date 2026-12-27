@@ -1,17 +1,16 @@
 /// <reference types="@webgpu/types" />
 import { Axes } from "./axes.js";
 import type { FigureHost, HoldState, ViewSnapshot } from "./axes.js";
-import { Contour3D, Line3D, Scatter3D, Surface3D } from "./artists3d.js";
-import type { Artist3D, ArtistOwner, EdgeColor, FaceColor } from "./artists3d.js";
-import { contourData, parseGridArgs, parsePlot3Args, parseScatter3Args } from "./args3d.js";
-import { buildLut, lookup } from "./colormap.js";
+import { DRAW_PHASES } from "./artist.js";
+import { Contour3D, extendRange, Line3D, Scatter3D, Surface3D } from "./artists3d.js";
+import type { Artist3D, ArtistOwner, EdgeColor, FaceColor, Range, ViewState3D } from "./artists3d.js";
+import { parseContourArgs, parseGridArgs, parsePlot3Args, parseScatter3Args } from "./args3d.js";
+import { buildLut, lookup, LUT_SIZE } from "./colormap.js";
 import type { ColormapName } from "./colormap.js";
 import { COLOR_ORDER, parseColor } from "./format.js";
 import { pushText, textMesh } from "./font-utils.js";
-import { LINE_FLOATS, MARKER_FLOATS, TRI_FLOATS } from "./gpu-3d.js";
 import { GrowBuffer } from "./gpu-utils.js";
-import { buildGeometry } from "./geometry3d.js";
-import type { GridSlot, Insets, Rect } from "./layout.js";
+import type { Insets, Rect } from "./layout.js";
 import { MarkerStyle } from "./styles.js";
 import type { RGB } from "./styles.js";
 import { getTickStep, formatTick, niceTicks } from "./ticks.js";
@@ -49,8 +48,6 @@ const toLimit = (v: number | Date) => v instanceof Date ? v.getTime() : v;
  * Drag rotates, Shift-drag (or right-drag) pans, the wheel zooms, double-click resets the view.
  */
 export class Axes3D extends Axes implements ArtistOwner {
-    private readonly host: FigureHost;
-
     private artists: Artist3D[] = [];
     private holdOn3 = false;
     private colorIdx3 = 0;
@@ -79,22 +76,17 @@ export class Axes3D extends Axes implements ArtistOwner {
     private pL = 0; private pR = 0; private pT = 0; private pB = 0;
 
     // GPU
-    private geomDirty = true;
     private gpuOwner: GPUDevice | null = null;
     private ubuf: GPUBuffer | null = null;
-    private binds: { tri: GPUBindGroup; line: GPUBindGroup; marker: GPUBindGroup } | null = null;
-    private readonly bufTri = new GrowBuffer('3d triangles');
-    private readonly bufLine = new GrowBuffer('3d lines');
-    private readonly bufMarker = new GrowBuffer('3d markers');
+    private lutBuf: GPUBuffer | null = null;
+    /** Colormap currently stored in lutBuf. */
+    private uploadedLut: Float32Array | null = null;
     private readonly decoBack = new GrowBuffer('3d walls');
     private readonly decoGrid = new GrowBuffer('3d grid');
     private readonly decoEdges = new GrowBuffer('3d box edges');
     private readonly decoFront = new GrowBuffer('3d box and text');
 
-    constructor(host: FigureHost, slot: GridSlot) {
-        super(host, slot);
-        this.host = host;
-    }
+    private get host(): FigureHost { return this.fig; }
 
     // =====================================================================
     // Content
@@ -104,7 +96,7 @@ export class Axes3D extends Axes implements ArtistOwner {
 
     /** @internal */
     _artistChanged(): void {
-        this.limDirty = true; this.geomDirty = true;
+        this.limDirty = true;
         this.host.requestRender();
     }
 
@@ -118,14 +110,18 @@ export class Axes3D extends Axes implements ArtistOwner {
     /** Removes an artist created by this axes. */
     remove(a: Artist3D): this {
         const i = this.artists.indexOf(a);
-        if (i >= 0) { this.artists.splice(i, 1); a.owner = null; this._artistChanged(); }
+        if (i >= 0) { this.artists.splice(i, 1); a.owner = null; a.releaseGpu(); this._artistChanged(); }
         return this;
+    }
+
+    private dropArtists(): void {
+        for (const a of this.artists) { a.owner = null; a.releaseGpu(); }
+        this.artists = [];
     }
 
     private beginPlot(): void {
         if (this.holdOn3) return;
-        for (const a of this.artists) a.owner = null;
-        this.artists = [];
+        this.dropArtists();
         this.colorIdx3 = 0;
         this.limManual = [null, null, null];
     }
@@ -190,14 +186,9 @@ export class Axes3D extends Axes implements ArtistOwner {
 
     /** contour3(Z [, levels]) contour3(X, Y, Z [, levels]) — levels is a count or a list; lines are coloured by level. */
     contour3(...args: unknown[]): Contour3D {
-        const { levels, segments } = contourData(args);
-        const xyz = segments.map((seg, k) => {
-            const out: number[] = [];
-            for (let i = 0; i + 3 < seg.length; i += 4) out.push(seg[i]!, seg[i + 1]!, levels[k]!, seg[i + 2]!, seg[i + 3]!, levels[k]!);
-            return out;
-        });
+        const { grid: g, levels } = parseContourArgs(args);
         this.beginPlot();
-        return this.add(new Contour3D(levels, xyz));
+        return this.add(new Contour3D(g.x, g.y, g.z, g.rows, g.cols, levels));
     }
 
     zlabel(text: string): this { this.zlabelText = text; this.host.requestRender(); return this; }
@@ -217,8 +208,7 @@ export class Axes3D extends Axes implements ArtistOwner {
     }
 
     override cla(): this {
-        for (const a of this.artists) a.owner = null;
-        this.artists = [];
+        this.dropArtists();
         this.colorIdx3 = 0;
         this.limManual = [null, null, null]; this.cLimManual = null;
         this._artistChanged();
@@ -277,7 +267,6 @@ export class Axes3D extends Axes implements ArtistOwner {
         if (spec === undefined) return this.cmapName;
         this.lut = buildLut(spec);
         this.cmapName = typeof spec === 'string' ? spec : 'custom';
-        this.geomDirty = true;
         this.host.requestRender();
         return this;
     }
@@ -354,31 +343,15 @@ export class Axes3D extends Axes implements ArtistOwner {
     // =====================================================================
 
     private dataExtent(): [number, number][] {
-        const ext: [number, number][] = [[Infinity, -Infinity], [Infinity, -Infinity], [Infinity, -Infinity]];
-        const scan = (k: number, v: ArrayLike<number>, stride = 1, offset = 0) => {
-            const e = ext[k]!;
-            for (let i = offset; i < v.length; i += stride) {
-                const x = v[i]!;
-                if (Number.isFinite(x)) { if (x < e[0]) e[0] = x; if (x > e[1]) e[1] = x; }
-            }
-        };
-        for (const a of this.artists) {
-            if (!a.visible) continue;
-            if (a instanceof Contour3D) for (const seg of a.segments) for (let k = 0; k < 3; k++) scan(k, seg, 3, k);
-            else if (a instanceof Line3D || a instanceof Scatter3D || a instanceof Surface3D) { scan(0, a.x); scan(1, a.y); scan(2, a.z); }
-        }
+        const ext: Range[] = [[Infinity, -Infinity], [Infinity, -Infinity], [Infinity, -Infinity]];
+        for (const a of this.artists) if (a.visible) a.extent().xyz.forEach((r, k) => extendRange(ext[k]!, r));
         return ext;
     }
 
     private colorExtent(): [number, number] {
-        let lo = Infinity, hi = -Infinity;
-        const scan = (v: ArrayLike<number>) => { for (let i = 0; i < v.length; i++) { const x = v[i]!; if (Number.isFinite(x)) { if (x < lo) lo = x; if (x > hi) hi = x; } } };
-        for (const a of this.artists) {
-            if (!a.visible) continue;
-            if (a instanceof Surface3D) scan(a.c);
-            else if (a instanceof Scatter3D && a.color instanceof Float64Array) scan(a.color);
-            else if (a instanceof Contour3D) scan(a.levels);
-        }
+        const r: Range = [Infinity, -Infinity];
+        for (const a of this.artists) if (a.visible) extendRange(r, a.extent().c);
+        const [lo, hi] = r;
         return Number.isFinite(lo) ? [lo, hi > lo ? hi : lo + 1] : [0, 1];
     }
 
@@ -397,7 +370,6 @@ export class Axes3D extends Axes implements ArtistOwner {
         }
         this.cRange = this.cLimManual ?? this.colorExtent();
         this.cbTicks = inclusiveTicks(this.cRange[0], this.cRange[1]);
-        this.geomDirty = true;
     }
 
     override updateTicks(): void { this.ensureRanges(); }
@@ -452,14 +424,17 @@ export class Axes3D extends Axes implements ArtistOwner {
     // =====================================================================
 
     override releaseGpu(): void {
-        super.releaseGpu();
-        for (const b of [this.bufTri, this.bufLine, this.bufMarker, this.decoBack, this.decoGrid, this.decoEdges, this.decoFront]) b.destroy();
-        this.ubuf?.destroy();
-        this.ubuf = null; this.binds = null; this.gpuOwner = null;
-        this.geomDirty = true;
+        for (const a of this.artists) a.releaseGpu();
+        for (const b of [this.decoBack, this.decoGrid, this.decoEdges, this.decoFront]) b.destroy();
+        this.ubuf?.destroy(); this.lutBuf?.destroy();
+        this.ubuf = null; this.lutBuf = null; this.uploadedLut = null; this.gpuOwner = null;
     }
 
-    override encodeCompute(): void { /* all geometry is built on the CPU */ }
+    override encodeCompute(pass: GPUComputePassEncoder): void {
+        const gpu = this.host.gpu;
+        if (!gpu) return;
+        for (const a of this.artists) if (a.visible) a.encodeCompute(pass, gpu);
+    }
 
     override prepare(): void {
         const gpu = this.host.gpu, font = this.host.font;
@@ -470,24 +445,23 @@ export class Axes3D extends Axes implements ArtistOwner {
 
         const dev = gpu.device;
         if (this.gpuOwner !== dev) { this.releaseGpu(); this.gpuOwner = dev; }
-        if (!this.ubuf || !this.binds) {
-            const p = gpu.pipelines3d;
-            this.ubuf = dev.createBuffer({ label: '3d uniforms', size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-            const bind = (pl: GPURenderPipeline) => dev.createBindGroup({ layout: pl.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.ubuf! } }] });
-            this.binds = { tri: bind(p.tri), line: bind(p.line), marker: bind(p.marker) };
+        this.ubuf ??= dev.createBuffer({ label: '3d uniforms', size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        this.lutBuf ??= dev.createBuffer({ label: '3d colormap', size: LUT_SIZE * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+        if (this.uploadedLut !== this.lut) {
+            this.uploadedLut = this.lut;
+            const rgba = new Float32Array(LUT_SIZE * 4);
+            for (let i = 0; i < LUT_SIZE; i++) rgba.set(this.lut.subarray(i * 3, i * 3 + 3), i * 4);
+            dev.queue.writeBuffer(this.lutBuf, 0, rgba);
         }
 
-        if (this.geomDirty) {
-            this.geomDirty = false;
-            const norm = (k: number) => { const [lo, hi] = this.rng[k]!; const mid = (lo + hi) / 2, half = (hi - lo) / 2 || 1; return (v: number) => (v - mid) / half; };
-            const built = buildGeometry(this.artists, {
-                norm: [norm(0), norm(1), norm(2)], lut: this.lut, cLo: this.cRange[0], cHi: this.cRange[1],
-                panel: this.host.opts.style.background.panelColor,
-            });
-            this.bufTri.writeF32(dev, built.tri, TRI_FLOATS);
-            this.bufLine.writeF32(dev, built.lines, LINE_FLOATS);
-            this.bufMarker.writeF32(dev, built.markers, MARKER_FLOATS);
-        }
+        const view: ViewState3D = {
+            gpu, camera: this.ubuf, lut: this.lutBuf,
+            mid: this.rng.map(([lo, hi]) => (lo + hi) / 2),
+            half: this.rng.map(([lo, hi]) => (hi - lo) / 2 || 1),
+            cLo: this.cRange[0], cHi: this.cRange[1],
+            panel: this.host.opts.style.background.panelColor,
+        };
+        for (const a of this.artists) a.prepare(view);
 
         this.writeUniforms(dev, w, h);
         this.buildDecoration(dev, font, w, h);
@@ -710,23 +684,15 @@ export class Axes3D extends Axes implements ArtistOwner {
     }
 
     /** Pass 2 (depth-tested): surfaces, lines and markers. */
-    encodeDraw3D(pass: GPURenderPassEncoder, texW: number, texH: number): void {
+    override get hasDepthPass(): boolean { return true; }
+
+    override encodeDraw3D(pass: GPURenderPassEncoder, texW: number, texH: number): void {
         const gpu = this.host.gpu;
-        if (!gpu || !this.binds || this.cell.w <= 0 || this.cell.h <= 0) return;
+        if (!gpu || this.cell.w <= 0 || this.cell.h <= 0) return;
         this.setCellViewport(pass, texW, texH);
         this.clipToPlot(pass, texW, texH);
-        const p = gpu.pipelines3d;
-        if (this.bufTri.buffer && this.bufTri.count > 0) {
-            pass.setPipeline(p.tri); pass.setBindGroup(0, this.binds.tri);
-            pass.setVertexBuffer(0, this.bufTri.buffer); pass.draw(this.bufTri.count);
-        }
-        if (this.bufLine.buffer && this.bufLine.count > 0) {
-            pass.setPipeline(p.line); pass.setBindGroup(0, this.binds.line);
-            pass.setVertexBuffer(0, this.bufLine.buffer); pass.draw(6, this.bufLine.count);
-        }
-        if (this.bufMarker.buffer && this.bufMarker.count > 0) {
-            pass.setPipeline(p.marker); pass.setBindGroup(0, this.binds.marker);
-            pass.setVertexBuffer(0, this.bufMarker.buffer); pass.draw(6, this.bufMarker.count);
+        for (let phase = 0; phase < DRAW_PHASES; phase++) {
+            for (const a of this.artists) a.encodeDraw(pass, gpu, phase);
         }
     }
 }

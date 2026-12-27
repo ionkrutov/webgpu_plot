@@ -2,11 +2,13 @@
 import {
     blitShaderCode, shaderCode, seriesLineShaderCode,
     computeShaderCode, markerComputeShaderCode, markerShaderCode,
-    dashedComputeShaderCode,
+    dashedComputeShaderCode, rangeComputeShaderCode,
 } from "./shaders.js";
 import type { AdapterOption } from "./gpu-utils.js";
 import { createPipelines3D } from "./gpu-3d.js";
 import type { Pipelines3D } from "./gpu-3d.js";
+import { createContourPipelines } from "./contour-gpu.js";
+import type { ContourPipelines } from "./contour-gpu.js";
 
 /** Bytes written by the solid-line compute shader per segment (6 verts × 6 floats). */
 export const SOLID_BYTES_PER_SEG = 36 * 4;
@@ -42,6 +44,7 @@ export class GpuContext {
     readonly solidComputePipeline: GPUComputePipeline;
     readonly markerComputePipeline: GPUComputePipeline;
     readonly dashedComputePipeline: GPUComputePipeline;
+    readonly rangeComputePipeline: GPUComputePipeline;
 
     /** Largest number of line segments / markers / dash quads a single series may emit per frame. */
     readonly maxSegs: number;
@@ -50,6 +53,7 @@ export class GpuContext {
 
     private refs = 0;
     private destroyed = false;
+    private contours: ContourPipelines | null = null;
     private p3d: Pipelines3D | null = null;
     private readonly lostListeners = new Set<Listener>();
 
@@ -141,6 +145,7 @@ export class GpuContext {
         this.solidComputePipeline  = compute(computeShaderCode,       "csMain");
         this.markerComputePipeline = compute(markerComputeShaderCode, "csMarker");
         this.dashedComputePipeline = compute(dashedComputeShaderCode, "csDashed");
+        this.rangeComputePipeline  = compute(rangeComputeShaderCode,  "csRange");
 
         void device.lost.then(() => {
             if (this.destroyed) return;
@@ -185,6 +190,11 @@ export class GpuContext {
     /** 3-D pipelines, created on first use so 2-D figures never compile them. */
     get pipelines3d(): Pipelines3D {
         return this.p3d ??= createPipelines3D(this.device, this.format, MSAA_SAMPLES);
+    }
+
+    /** Contour pipelines, created on first use. */
+    get contourPipelines(): ContourPipelines {
+        return this.contours ??= createContourPipelines(this.device, this.format, MSAA_SAMPLES);
     }
 
     /** Called when the device is lost for any reason other than release(). */

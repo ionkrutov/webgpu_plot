@@ -1,21 +1,16 @@
 /// <reference types="@webgpu/types" />
 import type { Font } from "opentype.js";
-import { Axes } from "./axes.js";
-import type { FigureHost } from "./axes.js";
+import type { Axes } from "./axes.js";
 import { Axes3D } from "./axes3d.js";
-import { DEPTH_FORMAT } from "./gpu-3d.js";
+import { FigureCore } from "./figure-core.js";
 import { injectStyles } from "./dom-styles.js";
 import { loadFont } from "./font.js";
 import type { FontSource } from "./font.js";
-import { pushText, textMesh } from "./font-utils.js";
-import { GpuContext, MSAA_SAMPLES } from "./gpu-context.js";
-import { enumerateAdapters, GrowBuffer } from "./gpu-utils.js";
+import { GpuContext } from "./gpu-context.js";
+import { enumerateAdapters } from "./gpu-utils.js";
 import type { AdapterOption } from "./gpu-utils.js";
-import { slotFromIndex, slotsEqual, slotsOverlap, solveLayout } from "./layout.js";
-import type { GridSlot } from "./layout.js";
 import { buildSimplePdf } from "./pdf.js";
-import type { PlotSeries, FigureOptions, ResolvedOptions } from "./styles.js";
-import type { Line } from "./line.js";
+import type { FigureOptions, ResolvedOptions } from "./styles.js";
 
 type Mode = 'pan' | 'zoomRegion' | 'inspect';
 export type ExportFormat = 'png' | 'jpeg' | 'pdf';
@@ -41,16 +36,11 @@ function cssLength(v: number | string): string { return typeof v === 'number' ? 
  * A figure window: one WebGPU canvas hosting one or more Axes laid out on a grid.
  * Create with Plotter.figure() or the MATLAB-style figure() function.
  */
-export class Figure implements FigureHost {
+export class Figure extends FigureCore {
     readonly windowEl: HTMLDivElement;
     readonly canvas: HTMLCanvasElement;
     /** Resolves when the GPU is initialised; rejects if WebGPU is unavailable. */
     readonly ready: Promise<void>;
-
-    readonly opts: ResolvedOptions;
-    font: Font | null = null;
-    gpu: GpuContext | null = null;
-    texScale = 2;
 
     private readonly container: HTMLDivElement;
     private readonly zoomRectEl: HTMLDivElement;
@@ -65,18 +55,10 @@ export class Figure implements FigureHost {
     private readonly fontSource: FontSource;
     private readonly abort = new AbortController();
     private readonly resizeObserver: ResizeObserver;
-    private readonly suptitleBuf = new GrowBuffer('suptitle');
     private canvasCtx: GPUCanvasContext | null = null;
     private adapters: AdapterOption[] = [];
     private currentAdapter: AdapterOption | null = null;
     private unsubLost: (() => void) | null = null;
-    private target: { tex: GPUTexture; msaa: GPUTexture; depth: GPUTexture | null; bind: GPUBindGroup; w: number; h: number } | null = null;
-
-    private _axes: Axes[] = [];
-    private current: Axes | null = null;
-    private active: Axes | null = null;
-    private tile: { rows: number; cols: number; next: number } | null = null;
-    private suptitle = '';
 
     private mode: Mode = 'pan';
     private panDrag: { ax: Axes; snap: ReturnType<Axes['getView']>; x: number; y: number; pan: boolean } | null = null;
@@ -89,8 +71,8 @@ export class Figure implements FigureHost {
         opts: ResolvedOptions, fontSource: FontSource,
         figOpts: FigureOptions = {}, container?: HTMLElement | string,
     ) {
+        super(opts);
         injectStyles();
-        this.opts = opts;
         this.fontSource = fontSource;
 
         const toolbar = figOpts.toolbar ?? true;
@@ -197,114 +179,6 @@ export class Figure implements FigureHost {
     // Axes management
     // =====================================================================
 
-    get axes(): readonly Axes[] { return this._axes; }
-
-    /** Current axes; creates a 1×1 subplot when the figure is empty. */
-    gca(): Axes { return this.current ?? this.subplot(1, 1, 1); }
-
-    /**
-     * MATLAB subplot(m, n, p): selects (creating if needed) the p-th cell of an m×n grid.
-     * `p` may be an array of indices; the axes then spans their bounding box.
-     * Axes that overlap the new one are removed.
-     */
-    subplot(rows: number, cols: number, p: number | readonly number[]): Axes {
-        const slot = slotFromIndex(rows, cols, p);
-        const same = this._axes.find(a => slotsEqual(a.slot, slot));
-        if (same) { same.slot = slot; this.current = same; return same; }
-        for (const a of this._axes.filter(a => slotsOverlap(a.slot, slot))) this.removeAxes(a);
-        return this.addAxes(slot);
-    }
-
-    /** Starts an m×n tiled layout (removes existing axes); fill it with nexttile(). */
-    tiledlayout(rows: number, cols: number): this {
-        slotFromIndex(rows, cols, 1);
-        this.clf();
-        this.tile = { rows, cols, next: 0 };
-        return this;
-    }
-
-    /** Next free tile of the current tiledlayout (or an explicit 1-based index). */
-    nexttile(p?: number | readonly number[]): Axes {
-        const t = this.tile;
-        if (!t) throw new Error('nexttile: call tiledlayout(rows, cols) first');
-        if (p === undefined) {
-            if (t.next >= t.rows * t.cols) throw new Error('nexttile: the layout is full');
-            p = ++t.next;
-        }
-        return this.subplot(t.rows, t.cols, p);
-    }
-
-    private addAxes(slot: GridSlot): Axes { return this.attach(new Axes(this, slot)); }
-
-    private attach<T extends Axes>(ax: T): T {
-        this._axes.push(ax);
-        this.current = ax;
-        this.requestRender();
-        return ax;
-    }
-
-    private swap<T extends Axes>(old: Axes, next: T): T {
-        this.removeAxes(old);
-        return this.attach(next);
-    }
-
-    /** Current axes as 3-D axes; empty 2-D axes (or 2-D axes without hold) are replaced in place. */
-    gca3(): Axes3D {
-        const cur = this.current;
-        if (cur instanceof Axes3D) return cur;
-        if (!cur) return this.attach(new Axes3D(this, slotFromIndex(1, 1, 1)));
-        if (cur.holding && cur.lines.length > 0) {
-            throw new Error('Cannot add a 3-D plot to 2-D axes with hold on; use subplot() for new axes');
-        }
-        return this.swap(cur, new Axes3D(this, cur.slot));
-    }
-
-    /** Current axes for 2-D plotting; 3-D axes without hold are replaced in place, as in MATLAB. */
-    gca2d(): Axes {
-        const cur = this.gca();
-        if (!(cur instanceof Axes3D)) return cur;
-        if (cur.holding) throw new Error('Cannot plot 2-D data into 3-D axes with hold on; use subplot() for new axes');
-        return this.swap(cur, new Axes(this, cur.slot));
-    }
-
-    private removeAxes(ax: Axes): void {
-        ax.unlink();
-        ax.releaseGpu();
-        this._axes = this._axes.filter(a => a !== ax);
-        if (this.current === ax) this.current = this._axes[this._axes.length - 1] ?? null;
-        if (this.active === ax) this.active = null;
-        this.requestRender();
-    }
-
-    /** Removes all axes and the figure title. */
-    clf(): this {
-        for (const a of [...this._axes]) this.removeAxes(a);
-        this.suptitle = '';
-        this.tile = null;
-        this.requestRender();
-        return this;
-    }
-
-    /** Title above all axes. */
-    sgtitle(text: string): this { this.suptitle = text; this.requestRender(); return this; }
-
-    /** Synchronises pan/zoom of several axes ('x', 'y' or 'xy'). */
-    linkaxes(axes: readonly Axes[], dim: 'x' | 'y' | 'xy' = 'xy'): this { Axes.link(axes, dim); return this; }
-
-    // Shortcuts that act on the current axes
-    plot(...args: unknown[]): Line[]            { return this.gca2d().plot(...args); }
-    hold(state?: Parameters<Axes['hold']>[0]): this { this.gca().hold(state); return this; }
-    title(text: string): this                   { this.gca().title(text); return this; }
-    xlabel(text: string): this                  { this.gca().xlabel(text); return this; }
-    ylabel(text: string): this                  { this.gca().ylabel(text); return this; }
-    legend(...a: Parameters<Axes['legend']>): this { this.gca().legend(...a); return this; }
-    grid(state?: Parameters<Axes['grid']>[0]): this { this.gca().grid(state); return this; }
-    axis(mode: Parameters<Axes['axis']>[0]): this   { this.gca().axis(mode); return this; }
-
-    /** Replaces the content of the current axes with the given series. */
-    setData(series: PlotSeries[]): void { this.gca2d().hold(false).plot(series); }
-
-    private targetAxes(): Axes | null { return this.active ?? this.current ?? this._axes[0] ?? null; }
 
     // =====================================================================
     // GPU lifecycle
@@ -337,9 +211,7 @@ export class Figure implements FigureHost {
         if (this.destroyed || !this.canvasCtx) { ctx.release(); return; }
 
         const old = this.gpu;
-        for (const a of this._axes) a.releaseGpu();
-        this.suptitleBuf.destroy();
-        this.dropTarget();
+        this.releaseGpuResources();
         this.unsubLost?.();
 
         this.gpu = ctx;
@@ -353,16 +225,8 @@ export class Figure implements FigureHost {
     private onDeviceLost(): void {
         if (this.destroyed || !this.currentAdapter) return;
         this.gpu = null;
-        this.dropTarget();
-        for (const a of this._axes) a.releaseGpu();
+        this.releaseGpuResources();
         this.useAdapter(this.currentAdapter).catch(e => this.showError(e));
-    }
-
-    private dropTarget(): void {
-        this.target?.tex.destroy();
-        this.target?.msaa.destroy();
-        this.target?.depth?.destroy();
-        this.target = null;
     }
 
     private showError(e: unknown): void {
@@ -387,111 +251,15 @@ export class Figure implements FigureHost {
     scheduleRender(): void { this.requestRender(); }
 
     render(): void {
-        const gpu = this.gpu, font = this.font, ctx = this.canvasCtx;
-        if (this.destroyed || !gpu || !font || !ctx) return;
+        const gpu = this.gpu, ctx = this.canvasCtx;
+        if (this.destroyed || !gpu || !this.font || !ctx) return;
         const cw = this.container.clientWidth, ch = this.container.clientHeight;
         if (cw === 0 || ch === 0) return;
-        const dev = gpu.device;
-        const o = this.opts, style = o.style;
 
         const dpr = window.devicePixelRatio || 1;
-        this.texScale = Math.max(2, dpr);
         const pw = Math.max(1, Math.round(cw * dpr)), ph = Math.max(1, Math.round(ch * dpr));
         if (this.canvas.width !== pw || this.canvas.height !== ph) { this.canvas.width = pw; this.canvas.height = ph; }
-        const tw = Math.max(1, Math.round(cw * this.texScale)), th = Math.max(1, Math.round(ch * this.texScale));
-        const target = this.ensureTarget(gpu, tw, th);
-
-        // Layout: measure every axes, then align panels on the grid
-        const [cr, cg, cb] = style.axisColor;
-        const topMargin = this.suptitle ? o.titleFontSize * 0.75 + 16 : 0;
-        for (const a of this._axes) a.updateTicks();
-        const placed = solveLayout(
-            { x: 0, y: topMargin, w: cw, h: Math.max(0, ch - topMargin) },
-            this._axes.map(a => ({ slot: a.slot, insets: a.insets() })),
-        );
-        this._axes.forEach((a, i) => a.applyLayout(placed[i]!.cell, placed[i]!.plot));
-        for (const a of this._axes) a.prepare();
-
-        const suptitle: number[] = [];
-        if (this.suptitle) {
-            const m = textMesh(this.suptitle, font, o.titleFontSize);
-            pushText(suptitle, m, (cw - m.width) / 2, 8 + o.titleFontSize * 0.75, cw, ch, cr, cg, cb);
-        }
-        this.suptitleBuf.write(dev, suptitle, 5);
-
-        const enc = dev.createCommandEncoder();
-        const cp = enc.beginComputePass();
-        for (const a of this._axes) a.encodeCompute(cp);
-        cp.end();
-
-        const [fr, fg, fb] = style.background.figureColor;
-        const threeD = this._axes.filter((a): a is Axes3D => a instanceof Axes3D);
-        const color: GPURenderPassColorAttachment = {
-            view: target.msaa.createView(), loadOp: 'clear', storeOp: threeD.length > 0 ? 'store' : 'discard',
-            clearValue: { r: fr, g: fg, b: fb, a: 1 },
-        };
-        if (threeD.length === 0) color.resolveTarget = target.tex.createView();
-        const rp = enc.beginRenderPass({ colorAttachments: [color] });
-        for (const a of this._axes) a.encodeDraw(rp, tw, th);
-        if (this.suptitleBuf.buffer && this.suptitleBuf.count > 0) {
-            rp.setViewport(0, 0, tw, th, 0, 1);
-            rp.setScissorRect(0, 0, tw, th);
-            rp.setPipeline(gpu.textPipeline);
-            rp.setVertexBuffer(0, this.suptitleBuf.buffer);
-            rp.draw(this.suptitleBuf.count);
-        }
-        rp.end();
-
-        if (threeD.length > 0) {
-            target.depth ??= dev.createTexture({
-                size: [tw, th], format: DEPTH_FORMAT, sampleCount: MSAA_SAMPLES,
-                usage: GPUTextureUsage.RENDER_ATTACHMENT,
-            });
-            const rp3 = enc.beginRenderPass({
-                colorAttachments: [{
-                    view: target.msaa.createView(), resolveTarget: target.tex.createView(), loadOp: 'load', storeOp: 'discard',
-                }],
-                depthStencilAttachment: {
-                    view: target.depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard',
-                },
-            });
-            for (const a of threeD) a.encodeDraw3D(rp3, tw, th);
-            rp3.end();
-        }
-
-        const blit = enc.beginRenderPass({
-            colorAttachments: [{
-                view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store',
-                clearValue: { r: 0, g: 0, b: 0, a: 1 },
-            }],
-        });
-        blit.setPipeline(gpu.blitPipeline);
-        blit.setBindGroup(0, target.bind);
-        blit.draw(6);
-        blit.end();
-
-        dev.queue.submit([enc.finish()]);
-    }
-
-    private ensureTarget(gpu: GpuContext, w: number, h: number) {
-        if (this.target && this.target.w === w && this.target.h === h) return this.target;
-        this.dropTarget();
-        const tex = gpu.device.createTexture({
-            size: [w, h], format: gpu.format,
-            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-        });
-        const msaa = gpu.device.createTexture({
-            size: [w, h], format: gpu.format, sampleCount: MSAA_SAMPLES,
-            usage: GPUTextureUsage.RENDER_ATTACHMENT,
-        });
-        const bind = gpu.device.createBindGroup({
-            layout: gpu.blitPipeline.getBindGroupLayout(0),
-            entries: [
-                { binding: 0, resource: gpu.sampler },
-                { binding: 1, resource: tex.createView() },
-            ],
-        });
-        return (this.target = { tex, msaa, depth: null, bind, w, h });
+        this.renderTo(ctx.getCurrentTexture().createView(), cw, ch, Math.max(2, dpr));
     }
 
     // =====================================================================
@@ -667,10 +435,7 @@ export class Figure implements FigureHost {
         this.resizeObserver.disconnect();
         if (this.rafId) cancelAnimationFrame(this.rafId);
         this.unsubLost?.();
-        for (const a of this._axes) { a.unlink(); a.releaseGpu(); }
-        this._axes = []; this.current = null; this.active = null;
-        this.suptitleBuf.destroy();
-        this.dropTarget();
+        this.destroyCore();
         this.canvasCtx?.unconfigure();
         this.gpu?.release();
         this.gpu = null;
