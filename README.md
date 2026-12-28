@@ -1,10 +1,11 @@
 # webgpu-plot
 
 WebGPU-accelerated 2D and 3D plotting for the browser with a MATLAB-like API.
-Everything is computed and rendered on the user's GPU; there is no server component.
+Everything is computed and rendered on the user's GPU; there is no server component (only maps download tiles from a tile server).
 
 - 2D: `plot`, `scatter`, `hold`, `subplot`, `legend`, `xlim`/`ylim`, linked axes, 200k+ points with NaN gaps
 - 3D: `plot3`, `scatter3`, `surf`, `mesh`, `contour3`, `contour`, colormaps, `colorbar`, orbit camera
+- Maps: `geoplot`, `geoscatter` on vector maps with configurable colours
 - Interactive: pan, zoom, rectangle zoom, value inspector, PNG/JPEG/PDF export
 - Anti-aliased vector text, no DOM or canvas 2D for drawing
 
@@ -64,6 +65,30 @@ Without a bundler, load it from a CDN:
 ```
 
 or use the global build: `<script src=".../webgpu-plot/dist/webgpu-plot.iife.js">` exposes `WebGPUPlot`.
+
+## Maps
+
+```ts
+import { geoplot, geobasemap, geostyle, geolimits, title } from "webgpu-plot";
+
+geoplot([47.0105, 47.0245], [28.8638, 28.8323], "r-o", { LineWidth: 3 });   // latitude first
+geobasemap("streets-dark");                    // see the list of basemaps below
+geostyle({ water: "#0b4f7a", roads: "#c9a227", buildings: "none" });
+geolimits([47.00, 47.04], [28.81, 28.88]);     // [south, north], [west, east]
+title("Route");
+```
+
+Functions: `geoaxes`, `geoplot`, `geoscatter`, `geobasemap`, `geostyle`, `geolimits`.
+
+Basemaps: `streets` (default), `streets-light`, `streets-dark`, `roadmap`, `grayscale`, `toner` (black and white), `midnight`, `vintage`, `blueprint`, `shades-of-grey`, `interface`, `apple-esque`, `uber-2017`, and `none`. The last four named styles follow styles published on [Snazzy Maps](https://snazzymaps.com) under CC0.
+
+Style keys: `land`, `residential`, `fields`, `grass`, `forest`, `park`, `water`, `buildings`, `motorway`, `majorRoad`, `minorRoad`, `path` (`roads` sets the three road classes), `casing`, `rail`, `boundary`, `text`, `textHalo`, `lineScale`, `labels`. A colour of `'none'` hides the layer.
+
+The colour of a polygon or line layer can also depend on the zoom level (0 is the whole world, 14 shows single streets), with smooth transitions: `geostyle({ minorRoad: [[12, "#ffffff"], [14, "#9aa1a9"], [17, "#b9c9d8"]] })`.
+
+Vector tiles are downloaded at run time from [OpenFreeMap](https://openfreemap.org) (no key, no service guarantee). The map data is © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, schema © [OpenMapTiles](https://openmaptiles.org); the attribution shown on the map must stay visible. Another server with the OpenMapTiles schema can be used with `geobasemap("https://host/{z}/{x}/{y}.pbf", { attribution: "..." })`.
+
+The map is flat (Web Mercator); 3D maps are not implemented yet.
 
 ## 3D controls
 

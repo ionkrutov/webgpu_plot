@@ -131,6 +131,9 @@ export abstract class Axes {
     abstract encodeCompute(pass: GPUComputePassEncoder): void;
     /** Draws into the shared supersampled target using a viewport/scissor on this axes' cell. */
     abstract encodeDraw(pass: GPURenderPassEncoder, texW: number, texH: number): void;
+    /** True for axes with a map background, drawn in a stencil pass before the 2-D pass. */
+    get hasMapPass(): boolean { return false; }
+    encodeMap(_pass: GPURenderPassEncoder, _texW: number, _texH: number): void {}
     /** True for axes that need the extra depth-tested pass (encodeDraw3D) after the 2-D pass. */
     get hasDepthPass(): boolean { return false; }
     encodeDraw3D(_pass: GPURenderPassEncoder, _texW: number, _texH: number): void {}

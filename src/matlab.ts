@@ -13,6 +13,8 @@ import type { Contour3D, Line3D, Scatter3D, Surface3D } from "./artists3d.js";
 import type { Contour2D } from "./contour2d.js";
 import type { ColormapName } from "./colormap.js";
 import { Figure } from "./figure.js";
+import type { GeoAxes, GeoLimits } from "./geoaxes.js";
+import type { BasemapName, MapStyleOverrides } from "./map-style.js";
 import { Plotter } from "./plotter.js";
 import type { Line } from "./line.js";
 import type { AxisData, FigureOptions, PlotterOptions, RGB } from "./styles.js";
@@ -105,6 +107,30 @@ export function linkaxes(axes: readonly Axes[], dim: 'x' | 'y' | 'xy' = 'xy'): v
 /** Downloads the current figure as png, jpeg or pdf. */
 export function saveas(format: 'png' | 'jpeg' | 'pdf' = 'png', filename?: string): Promise<void> {
     return gcf().download(format, filename);
+}
+
+// ---------------------------------------------------------------------------
+// Maps
+// ---------------------------------------------------------------------------
+
+/** Current axes as map axes; other axes are replaced in place. */
+export function geoaxes(): GeoAxes { return gcf().gcaGeo(); }
+/** geoplot(lat, lon [, 'r--o'] [, { LineWidth }]): lines on a map. */
+export function geoplot(...args: unknown[]): Line[] { return geoaxes().geoplot(...args); }
+/** geoscatter(lat, lon [, 'r'] [, { MarkerSize }]): markers on a map. */
+export function geoscatter(lat: AxisData, lon: AxisData, ...rest: unknown[]): Line[] { return geoaxes().geoscatter(lat, lon, ...rest); }
+/** geobasemap(name of a built-in style, 'none' or a tile URL), e.g. geobasemap('toner'). */
+export function geobasemap(name: BasemapName | (string & {}), options?: { attribution?: string }): GeoAxes {
+    return geoaxes().geobasemap(name, options);
+}
+/** Map colours, e.g. geostyle({ water: '#036', roads: 'white', buildings: 'none' }). */
+export function geostyle(style: MapStyleOverrides): GeoAxes { return geoaxes().geostyle(style); }
+
+export function geolimits(): GeoLimits;
+export function geolimits(latlim: readonly [number, number] | 'auto', lonlim?: readonly [number, number]): GeoAxes;
+export function geolimits(latlim?: readonly [number, number] | 'auto', lonlim?: readonly [number, number]): GeoLimits | GeoAxes {
+    const a = geoaxes();
+    return latlim === undefined ? a.geolimits() : a.geolimits(latlim, lonlim);
 }
 
 // ---------------------------------------------------------------------------

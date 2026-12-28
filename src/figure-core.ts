@@ -5,6 +5,8 @@ import type { FigureHost } from "./axes.js";
 import { Axes3D } from "./axes3d.js";
 import { Axes2D } from "./axes2d.js";
 import { DEPTH_FORMAT } from "./gpu-3d.js";
+import { GeoAxes } from "./geoaxes.js";
+import { STENCIL_FORMAT } from "./map-gpu.js";
 import { pushText, textMesh } from "./font-utils.js";
 import { MSAA_SAMPLES } from "./gpu-context.js";
 import type { GpuContext } from "./gpu-context.js";
@@ -32,7 +34,7 @@ export abstract class FigureCore implements FigureHost {
     protected suptitle = '';
 
     private readonly suptitleBuf = new GrowBuffer('suptitle');
-    private target: { tex: GPUTexture; msaa: GPUTexture; depth: GPUTexture | null; bind: GPUBindGroup; w: number; h: number } | null = null;
+    private target: { tex: GPUTexture; msaa: GPUTexture; depth: GPUTexture | null; stencil: GPUTexture | null; bind: GPUBindGroup; w: number; h: number } | null = null;
 
     constructor(opts: ResolvedOptions) { this.opts = opts; }
 
@@ -107,9 +109,22 @@ export abstract class FigureCore implements FigureHost {
     /** Current axes for 2-D plotting; 3-D axes without hold are replaced in place, as in MATLAB. */
     gca2d(): Axes2D {
         const cur = this.gca();
-        if (cur instanceof Axes2D) return cur;
-        if (cur.holding) throw new Error('Cannot plot 2-D data into 3-D axes with hold on; use subplot() for new axes');
+        if (cur instanceof Axes2D && !(cur instanceof GeoAxes)) return cur;
+        if (cur.holding) {
+            throw new Error(`Cannot plot 2-D data into ${cur instanceof GeoAxes ? 'map' : '3-D'} axes with hold on; use subplot() for new axes`);
+        }
         return this.swap(cur, new Axes2D(this, cur.slot));
+    }
+
+    /** Current axes as map axes; other axes are replaced in place unless they hold data. */
+    gcaGeo(): GeoAxes {
+        const cur = this.current;
+        if (cur instanceof GeoAxes) return cur;
+        if (!cur) return this.attach(new GeoAxes(this, slotFromIndex(1, 1, 1)));
+        if (cur.holding && cur.hasContent) {
+            throw new Error('Cannot add a map to axes with hold on; use subplot() for new axes');
+        }
+        return this.swap(cur, new GeoAxes(this, cur.slot));
     }
 
     protected removeAxes(ax: Axes): void {
@@ -166,6 +181,7 @@ export abstract class FigureCore implements FigureHost {
         this.target?.tex.destroy();
         this.target?.msaa.destroy();
         this.target?.depth?.destroy();
+        this.target?.stencil?.destroy();
         this.target = null;
     }
 
@@ -212,9 +228,27 @@ export abstract class FigureCore implements FigureHost {
 
         const [fr, fg, fb] = style.background.figureColor;
         const threeD = this._axes.filter(a => a.hasDepthPass);
+        const clearValue = { r: fr, g: fg, b: fb, a: 1 };
+
+        const maps = this._axes.filter(a => a.hasMapPass);
+        if (maps.length > 0) {
+            target.stencil ??= dev.createTexture({
+                size: [tw, th], format: STENCIL_FORMAT, sampleCount: MSAA_SAMPLES,
+                usage: GPUTextureUsage.RENDER_ATTACHMENT,
+            });
+            const mp = enc.beginRenderPass({
+                colorAttachments: [{ view: target.msaa.createView(), loadOp: 'clear', storeOp: 'store', clearValue }],
+                depthStencilAttachment: {
+                    view: target.stencil.createView(), stencilClearValue: 0, stencilLoadOp: 'clear', stencilStoreOp: 'discard',
+                },
+            });
+            for (const a of maps) a.encodeMap(mp, tw, th);
+            mp.end();
+        }
+
         const color: GPURenderPassColorAttachment = {
-            view: target.msaa.createView(), loadOp: 'clear', storeOp: threeD.length > 0 ? 'store' : 'discard',
-            clearValue: { r: fr, g: fg, b: fb, a: 1 },
+            view: target.msaa.createView(), loadOp: maps.length > 0 ? 'load' : 'clear',
+            storeOp: threeD.length > 0 ? 'store' : 'discard', clearValue,
         };
         if (threeD.length === 0) color.resolveTarget = target.tex.createView();
         const rp = enc.beginRenderPass({ colorAttachments: [color] });
@@ -278,7 +312,7 @@ export abstract class FigureCore implements FigureHost {
                 { binding: 1, resource: tex.createView() },
             ],
         });
-        return (this.target = { tex, msaa, depth: null, bind, w, h });
+        return (this.target = { tex, msaa, depth: null, stencil: null, bind, w, h });
     }
 
 

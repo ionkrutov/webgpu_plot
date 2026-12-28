@@ -98,8 +98,8 @@ export class Axes2D extends Axes {
     // ---- limits & view (data units, float64) ----
     private xLimManual: [number, number] | null = null;
     private yLimManual: [number, number] | null = null;
-    private limitsDirty = true;
-    private vx0 = 0; private vx1 = 1; private vy0 = 0; private vy1 = 1;
+    protected limitsDirty = true;
+    protected vx0 = 0; protected vx1 = 1; protected vy0 = 0; protected vy1 = 1;
     private dx0 = 0; private dx1 = 1; private dy0 = 0; private dy1 = 1;
     private ex0 = 0; private ex1 = 1; private ey0 = 0; private ey1 = 1;
     private minSpanX = 1e-9; private minSpanY = 1e-9;
@@ -116,7 +116,7 @@ export class Axes2D extends Axes {
 
     // ---- layout (CSS px) ----
     /** Plot area in px relative to the cell. */
-    private plotL = 0; private plotT = 0; private plotR = 0; private plotB = 0;
+    protected plotL = 0; protected plotT = 0; protected plotR = 0; protected plotB = 0;
 
     // ---- GPU ----
     private readonly panelTris   = new GrowBuffer('panel tris');
@@ -141,8 +141,10 @@ export class Axes2D extends Axes {
      * Without `hold('on')` existing lines are replaced.
      */
     plot(...args: unknown[]): Line[] {
-        const specs = parsePlotArgs(args);
+        return this.plotSeries(parsePlotArgs(args));
+    }
 
+    protected plotSeries(specs: readonly SeriesSpec[]): Line[] {
         // Replace mode starts from empty content, but must leave the old plot intact if the new data is invalid.
         const replaced = this.holdOn ? null : {
             series: this._series, xAxis: this.xAxis, yAxis: this.yAxis, colorIndex: this.colorIndex,
@@ -402,7 +404,7 @@ export class Axes2D extends Axes {
         else this.setView(this.vx0, this.vx1, this.dy0, this.dy1);
     }
 
-    private ensureLimits(): void {
+    protected ensureLimits(): void {
         if (!this.limitsDirty) return;
         this.limitsDirty = false;
         this.computeDefaults();
@@ -429,8 +431,15 @@ export class Axes2D extends Axes {
         const ox = hasData ? (xMin + xMax) / 2 : 0, oy = hasData ? (yMin + yMax) / 2 : 0;
         if (ox !== this.ox || oy !== this.oy) { this.ox = ox; this.oy = oy; this.originVersion++; }
 
-        [this.dx0, this.dx1] = this.defaultRange(xMin, xMax, this.xAxis, this.xLimManual);
-        [this.dy0, this.dy1] = this.defaultRange(yMin, yMax, this.yAxis, this.yLimManual);
+        [this.dx0, this.dx1, this.dy0, this.dy1] = this.defaultView(hasData, xMin, xMax, yMin, yMax);
+    }
+
+    /** The view [x0, x1, y0, y1] that shows the data extent, honouring manual limits. */
+    protected defaultView(_hasData: boolean, xMin: number, xMax: number, yMin: number, yMax: number): [number, number, number, number] {
+        return [
+            ...this.defaultRange(xMin, xMax, this.xAxis, this.xLimManual),
+            ...this.defaultRange(yMin, yMax, this.yAxis, this.yLimManual),
+        ];
     }
 
     private defaultRange(min: number, max: number, st: AxisState, manual: [number, number] | null): [number, number] {
@@ -529,6 +538,11 @@ export class Axes2D extends Axes {
         return parseFloat(v.toPrecision(6)).toString();
     }
 
+    /** Tooltip lines describing a data point. */
+    protected inspectText(x: number, y: number): string {
+        return `x: ${this.formatInspect(x, this.xAxis)}\ny: ${this.formatInspect(y, this.yAxis)}`;
+    }
+
     /** Data point closest to the mouse (within 30 px) with its screen position in figure px. */
     nearest(mx: number, my: number): { x: number; y: number; text: string } | null {
         this.ensureLimits();
@@ -568,7 +582,7 @@ export class Axes2D extends Axes {
         const series = this._series[bestSeries]!;
         const hit = onContour as { x: number; y: number; level: number } | null;
         const x = hit ? hit.x : (series as Line).xs[bestPt]!, y = hit ? hit.y : (series as Line).ys[bestPt]!;
-        let text = `x: ${this.formatInspect(x, this.xAxis)}\ny: ${this.formatInspect(y, this.yAxis)}`;
+        let text = this.inspectText(x, y);
         if (hit) text += `\nlevel: ${parseFloat(hit.level.toPrecision(6))}`;
         if (this._series.length > 1) text += `\nseries: ${series.displayName || bestSeries + 1}`;
         return { x: toX(x), y: toY(y), text };
@@ -687,8 +701,8 @@ export class Axes2D extends Axes {
             out.push(cx(x0), cy(y0), r, g, b, cx(x1), cy(y1), r, g, b);
 
         const panelTris: number[] = [], lines: number[] = [], text: number[] = [];
-        const [pr, pg, pb] = style.background.panelColor;
-        rect(panelTris, L, T, R, B, pr, pg, pb);
+        const panel = this.panelFill();
+        if (panel) rect(panelTris, L, T, R, B, ...panel);
 
         if (this.gridVisible()) {
             const [gr, gg, gb] = style.grid.color;
@@ -742,6 +756,7 @@ export class Axes2D extends Axes {
         rect(ovTris, L - hb, B - hb, R + hb, B + hb, br, bg, bb);
         rect(ovTris, L - hb, T + hb, L + hb, B - hb, br, bg, bb);
         rect(ovTris, R - hb, T + hb, R + hb, B - hb, br, bg, bb);
+        this.decorate(font, ovTris, text, rect);
         if (this.legendOn) this.buildLegend(font, ovTris, ovLines, ovMarkers, text, rect, seg);
 
         this.panelTris.write(dev, panelTris, 5);
@@ -751,6 +766,18 @@ export class Axes2D extends Axes {
         this.overlayMarkers.write(dev, ovMarkers, 15);
         this.textBuf.write(dev, text, 5);
     }
+
+    /** Colour behind the data, or null when a subclass paints the background itself. */
+    protected panelFill(): RGB | null { return this.fig.opts.style.background.panelColor; }
+
+    /** Extra overlay geometry of a subclass, in cell px like the legend. */
+    protected decorate(
+        _font: Font, _tris: number[], _text: number[],
+        _rect: (out: number[], x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void,
+    ): void {}
+
+    /** Drawn under the series, already scissored to the plot area. */
+    protected encodeBackground(_pass: GPURenderPassEncoder, _gpu: GpuContext): void {}
 
     private viewBuf: GPUBuffer | null = null;
     private viewBufGpu: GpuContext | null = null;
@@ -883,6 +910,7 @@ export class Axes2D extends Axes {
         if (dx1 > dx0 && dy1 > dy0) {
             pass.setScissorRect(dx0, dy0, dx1 - dx0, dy1 - dy0);
 
+            this.encodeBackground(pass, gpu);
             for (let phase = 0; phase < DRAW_PHASES; phase++) {
                 for (const series of this._series) series.encodeDraw(pass, gpu, phase);
             }

@@ -9,6 +9,8 @@ import { createPipelines3D } from "./gpu-3d.js";
 import type { Pipelines3D } from "./gpu-3d.js";
 import { createContourPipelines } from "./contour-gpu.js";
 import type { ContourPipelines } from "./contour-gpu.js";
+import { createMapPipelines } from "./map-gpu.js";
+import type { MapPipelines } from "./map-gpu.js";
 
 /** Bytes written by the solid-line compute shader per segment (6 verts × 6 floats). */
 export const SOLID_BYTES_PER_SEG = 36 * 4;
@@ -55,6 +57,7 @@ export class GpuContext {
     private destroyed = false;
     private contours: ContourPipelines | null = null;
     private p3d: Pipelines3D | null = null;
+    private maps: MapPipelines | null = null;
     private readonly lostListeners = new Set<Listener>();
 
     private constructor(readonly device: GPUDevice, readonly key: string) {
@@ -190,6 +193,11 @@ export class GpuContext {
     /** 3-D pipelines, created on first use so 2-D figures never compile them. */
     get pipelines3d(): Pipelines3D {
         return this.p3d ??= createPipelines3D(this.device, this.format, MSAA_SAMPLES);
+    }
+
+    /** Map pipelines, created on first use. */
+    get mapPipelines(): MapPipelines {
+        return this.maps ??= createMapPipelines(this.device, this.format, MSAA_SAMPLES);
     }
 
     /** Contour pipelines, created on first use. */

@@ -271,10 +271,41 @@ function cacheFor<V>(store: WeakMap<opentype.Font, Map<string, V>>, font: openty
     return m;
 }
 
+// Romanian t with comma below is missing from older fonts (the bundled Roboto among them) that do
+// have s with comma below: base letter, then the donor of the comma and the letter under it.
+const COMMA_BELOW: Record<string, readonly [string, string, string]> = { 'ț': ['t', 'ș', 's'], 'Ț': ['T', 'Ș', 'S'] };
+
+function glyphFor(font: opentype.Font, ch: string): opentype.Glyph {
+    const parts = COMMA_BELOW[ch];
+    return font.charToGlyph(parts && font.charToGlyphIndex(ch) === 0 ? parts[0] : ch);
+}
+
+/** Triangles of a character; adds the comma the font lacks on the letter itself. */
+function charTriangles(font: opentype.Font, ch: string, fontSize: number): number[] {
+    const glyph = glyphFor(font, ch);
+    const tris = glyphToTriangles(glyph.getPath(0, 0, fontSize));
+    const parts = COMMA_BELOW[ch];
+    if (!parts || font.charToGlyphIndex(ch) !== 0 || font.charToGlyphIndex(parts[1]) === 0) return tris;
+
+    // The comma is the contour of the donor that lies entirely below the baseline (y points down).
+    const comma: opentype.PathCommand[] = [];
+    let contour: opentype.PathCommand[] = [];
+    for (const cmd of font.charToGlyph(parts[1]).getPath(0, 0, fontSize).commands) {
+        contour.push(cmd);
+        if (cmd.type !== 'Z') continue;
+        if (contour.every(c => c.type === 'Z' || c.y > 0)) comma.push(...contour);
+        contour = [];
+    }
+    const shift = ((glyph.advanceWidth ?? 0) - (font.charToGlyph(parts[2]).advanceWidth ?? 0))
+        * fontSize / font.unitsPerEm / 2;
+    const extra = glyphToTriangles({ commands: comma } as opentype.Path);
+    return tris.concat(extra.map((v, i) => (i % 2 ? v : v + shift)));
+}
+
 export function textWidthPx(text: string, font: opentype.Font, fontSize: number): number {
     const scale = fontSize / font.unitsPerEm;
     let w = 0;
-    for (const ch of text) w += (font.charToGlyph(ch).advanceWidth ?? 0) * scale;
+    for (const ch of text) w += (glyphFor(font, ch).advanceWidth ?? 0) * scale;
     return w;
 }
 
@@ -290,12 +321,12 @@ export function textMesh(text: string, font: opentype.Font, fontSize: number): T
     let pen = 0;
     let prev: opentype.Glyph | null = null;
     for (const ch of text) {
-        const glyph = font.charToGlyph(ch);
+        const glyph = glyphFor(font, ch);
         if (prev) pen += font.getKerningValue(prev, glyph) * scale;
         prev = glyph;
         const gKey = fontSize + '|' + ch;
         let tris = glyphs.get(gKey);
-        if (!tris) { tris = glyphToTriangles(glyph.getPath(0, 0, fontSize)); glyphs.set(gKey, tris); }
+        if (!tris) { tris = charTriangles(font, ch, fontSize); glyphs.set(gKey, tris); }
         for (let i = 0; i < tris.length; i += 2) out.push(tris[i]! + pen, tris[i + 1]!);
         pen += (glyph.advanceWidth ?? 0) * scale;
     }
