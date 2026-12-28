@@ -8,7 +8,7 @@ const mapCode = `
 struct Tile {
     origin: vec2f,  // tile corner in cell px
     scale:  f32,    // cell px per tile unit
-    _p0:    f32,
+    fade:   f32,    // opacity while blending zoom levels
     cell:   vec2f,  // cell size in px
     _p1:    vec2f,
 }
@@ -36,7 +36,9 @@ fn toPx(p: vec2i) -> vec2f { return tile.origin + vec2f(p) * tile.scale; }
     return vec4f(p[v], 0.0, 1.0);
 }
 
-@fragment fn fsPaint() -> @location(0) vec4f { return paint.color; }
+fn faded() -> vec4f { return vec4f(paint.color.rgb, paint.color.a * tile.fade); }
+
+@fragment fn fsPaint() -> @location(0) vec4f { return faded(); }
 
 struct LineOut {
     @builtin(position) pos: vec4f,
@@ -66,7 +68,7 @@ struct LineOut {
 @fragment fn fsRoad(i: LineOut) -> @location(0) vec4f {
     let beyond = i.uv.x - clamp(i.uv.x, 0.0, i.len);
     if (beyond * beyond + i.uv.y * i.uv.y > paint.radius * paint.radius) { discard; }
-    return paint.color;
+    return faded();
 }
 `;
 
@@ -129,7 +131,7 @@ export function createMapPipelines(device: GPUDevice, format: GPUTextureFormat, 
         ({ shaderLocation, offset, format });
     const blend: GPUBlendState = {
         color: { operation: 'add', srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
-        alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'zero' },
+        alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
     };
     const make = (
         vs: string, fs: string, buffers: GPUVertexBufferLayout[],

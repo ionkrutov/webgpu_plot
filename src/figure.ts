@@ -296,7 +296,7 @@ export class Figure extends FigureCore {
             if (!ax) return;
             this.active = ax;
             const d = ax.pxToData(p.x, p.y);
-            ax.zoomAround(d.x, d.y, e.deltaY > 0 ? 1.15 : 1 / 1.15);
+            ax.wheelZoom(d.x, d.y, e.deltaY > 0 ? 1.15 : 1 / 1.15);
         }, { passive: false, signal });
 
         this.canvas.addEventListener('contextmenu', e => {

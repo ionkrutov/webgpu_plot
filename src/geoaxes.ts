@@ -35,6 +35,10 @@ const OVERVIEW_LEVELS = 4;
 const LABEL_MARGIN = 0.25;
 /** Minimum time between label layouts that are only due to newly shown tiles. */
 const LABEL_INTERVAL_MS = 300;
+/** Cross-fade from the tiles shown before to those of a new zoom level. */
+const FADE_MS = 250;
+/** Time constant of the glide following a step of the mouse wheel. */
+const GLIDE_MS = 60;
 
 /** Line widths in px at zoom 14. */
 const WIDTHS: Record<LineLayer, number> = {
@@ -45,6 +49,8 @@ const CASED: readonly LineLayer[] = ['minorRoad', 'majorRoad', 'motorway'];
 type Layer = { buffer: GPUBuffer; count: number };
 interface TileBuffers { fills: Map<FillLayer, Layer>; lines: Map<LineLayer, Layer> }
 interface DrawItem { buffers: TileBuffers; scissor: [number, number, number, number] }
+/** What a tile area showed before its own tile: nothing, a coarser tile or finer ones. */
+type Before = 'none' | 'coarser' | 'finer';
 interface Paints { land: number; fills: [FillLayer, number][]; casing: [LineLayer, number][]; lines: [LineLayer, number][] }
 
 const rgbOf = (color: string): RGB => parseColor(color).slice(0, 3) as RGB;
@@ -94,6 +100,15 @@ export class GeoAxes extends Axes2D {
     private paintBind: GPUBindGroup | null = null;
     private draws: DrawItem[] = [];
     private paints: Paints | null = null;
+
+    // ---- transitions ----
+    private lastLevel: number | null = null;
+    /** Tile areas of the last frame: showing their own tile, or what stood in for it. */
+    private shown = new Set<string>();
+    private standing = new Map<string, Before>();
+    private readonly fades = new Map<string, { start: number; before: Before }>();
+    /** Zoom still to be applied, as a logarithm of the factor. */
+    private glide: { x: number; y: number; left: number; time: number } | null = null;
 
     // =====================================================================
     // Public API
@@ -180,12 +195,14 @@ export class GeoAxes extends Axes2D {
             }
             this.geoLim = [[latlim[0], latlim[1]], [lonlim[0], lonlim[1]]];
         }
+        this.glide = null;
         this.limitsDirty = true;
         this.fig.requestRender();
         return this;
     }
 
     override cla(): this {
+        this.glide = null;
         this.geoLim = null;
         return super.cla();
     }
@@ -262,6 +279,32 @@ export class GeoAxes extends Axes2D {
         );
     }
 
+    /** @internal The wheel zooms gradually instead of jumping. */
+    override wheelZoom(dataX: number, dataY: number, factor: number): void {
+        if (this.glide) {
+            Object.assign(this.glide, { x: dataX, y: dataY, left: this.glide.left + Math.log(factor) });
+            return;
+        }
+        const glide = this.glide = { x: dataX, y: dataY, left: Math.log(factor), time: performance.now() };
+        const step = (now: number) => {
+            // Any other change of the view ends the glide.
+            if (this.glide !== glide) return;
+            const share = 1 - Math.exp(-Math.max(now - glide.time, 0) / GLIDE_MS);
+            const part = Math.abs(glide.left) < 0.005 ? glide.left : glide.left * share;
+            glide.left -= part;
+            glide.time = now;
+            this.zoomAround(glide.x, glide.y, Math.exp(part));
+            this.glide = glide.left === 0 ? null : glide;
+            if (this.glide) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+    }
+
+    override setView(x0: number, x1: number, y0: number, y1: number): void {
+        this.glide = null;
+        super.setView(x0, x1, y0, y1);
+    }
+
     protected override inspectText(x: number, y: number): string {
         return `lat: ${latOf(y).toFixed(5)}\nlon: ${lonOf(x).toFixed(5)}`;
     }
@@ -327,7 +370,7 @@ export class GeoAxes extends Axes2D {
         const uniforms: number[] = [];
         const labelTiles = new Map<TileData, PlacedTile>();
         /** Draws a tile of `level` within the screen area of the tile (areaX, areaY) of `areaLevel`. */
-        const draw = (data: TileData, level: number, areaX: number, areaY: number, areaLevel: number, labels: boolean) => {
+        const draw = (data: TileData, level: number, areaX: number, areaY: number, areaLevel: number, labels: boolean, alpha = 1) => {
             const x0 = Math.max(clip.x0, devX(pxX(areaX, areaLevel))), x1 = Math.min(clip.x1, devX(pxX(areaX + 1, areaLevel)));
             const y0 = Math.max(clip.y0, devY(pxY(areaY, areaLevel))), y1 = Math.min(clip.y1, devY(pxY(areaY + 1, areaLevel)));
             if (x1 <= x0 || y1 <= y0) return;
@@ -336,7 +379,7 @@ export class GeoAxes extends Axes2D {
             const originX = pxX(shift > 0 ? areaX >> shift : areaX, level), originY = pxY(shift > 0 ? areaY >> shift : areaY, level);
             const scale = 2 * MERC_HALF / 2 ** level / TILE_EXTENT / mpp;
             const slot = new Array<number>(UNIFORM_STRIDE / 4).fill(0);
-            slot.splice(0, 6, originX, originY, scale, 0, this.cell.w, this.cell.h);
+            slot.splice(0, 6, originX, originY, scale, alpha, this.cell.w, this.cell.h);
             uniforms.push(...slot);
             this.draws.push({ buffers: this.upload(gpu.device, data), scissor: [x0, y0, x1 - x0, y1 - y0] });
             if (labels) labelTiles.set(data, { data, x: originX, y: originY, scale });
@@ -352,9 +395,52 @@ export class GeoAxes extends Axes2D {
             return complete;
         };
 
+        /** A loaded tile of `level` or coarser covering the tile (x, y) of level z. */
+        const coarser = (level: number, x: number, y: number): [TileData, number] | null => {
+            for (; level >= 0; level--) {
+                const data = source.peek(level, x >> (z - level), y >> (z - level));
+                if (data) return [data, level];
+            }
+            return null;
+        };
+
+        const now = performance.now();
+        const shown = new Set<string>(), standing = new Map<string, Before>(), fading = new Set<string>();
+        /** Draws a wanted tile, blending from what its area showed before. */
+        const drawWanted = (data: TileData, x: number, y: number, key: string) => {
+            shown.add(key);
+            let fade = this.fades.get(key);
+            if (!this.shown.has(key)) {
+                // Panning at an unchanged level brings in cached tiles without a transition.
+                const changed = this.lastLevel !== null && this.lastLevel !== z;
+                const before = this.standing.get(key) ?? (changed ? (this.lastLevel! < z ? 'coarser' : 'finer') : null);
+                fade = before ? { start: now, before } : undefined;
+                if (fade) this.fades.set(key, fade);
+            }
+            const t = fade ? (now - fade.start) / FADE_MS : 1;
+            if (!fade || t >= 1) {
+                this.fades.delete(key);
+                draw(data, z, x, y, z, true);
+                return;
+            }
+            fading.add(key);
+            // Added details fade in over the coarser tile; surplus ones fade out over the new one.
+            if (fade.before === 'finer') {
+                const children: [TileData, number, number, number][] = [];
+                finer(z, x, y, FINER_LEVELS, children);
+                draw(data, z, x, y, z, true);
+                for (const [child, l, cx, cy] of children) draw(child, l, cx, cy, l, false, 1 - t);
+            } else {
+                const under = fade.before === 'coarser' ? coarser(z - 1, x, y) : null;
+                if (under) draw(under[0], under[1], x, y, z, false);
+                draw(data, z, x, y, z, true, t);
+            }
+        };
+
         for (const [x, y] of wanted) {
+            const key = `${this.tiles} ${z}/${x}/${y}`;
             let data = source.peek(z, x, y);
-            if (data) { draw(data, z, x, y, z, true); continue; }
+            if (data) { drawWanted(data, x, y, key); continue; }
             // A much coarser tile is loaded as well: it covers the view while zooming out.
             const overview = Math.max(0, z - OVERVIEW_LEVELS);
             source.request(overview, x >> (z - overview), y >> (z - overview), this.onTiles);
@@ -367,7 +453,13 @@ export class GeoAxes extends Axes2D {
             while (!complete && !data && level > 0) { level--; data = source.peek(level, x >> (z - level), y >> (z - level)); }
             if (data) draw(data, level, x, y, z, true);
             else for (const [child, l, cx, cy] of children) draw(child, l, cx, cy, l, false);
+            standing.set(key, data ? 'coarser' : children.length ? 'finer' : 'none');
         }
+        this.lastLevel = z;
+        this.shown = shown;
+        this.standing = standing;
+        for (const key of this.fades.keys()) if (!fading.has(key)) this.fades.delete(key);
+        if (fading.size) this.fig.requestRender();
 
         this.writeUniforms(gpu, uniforms, this.paintSlots(style, zoom));
         this.evict();
@@ -427,10 +519,10 @@ export class GeoAxes extends Axes2D {
     /** Colour and half width of every visible layer, as uniform slots. */
     private paintSlots(style: MapStyle, zoom: number): number[] {
         const data: number[] = [];
-        const add = (color: LayerColor, width = 0): number => {
+        const add = (color: LayerColor, width = 0, opacity = 1): number => {
             const slot = new Array<number>(UNIFORM_STRIDE / 4).fill(0);
             const [r, g, b, a] = colorAt(color, zoom);
-            slot.splice(0, 5, r, g, b, a ?? 1, width / 2);
+            slot.splice(0, 5, r, g, b, (a ?? 1) * opacity, width / 2);
             data.push(...slot);
             return data.length / slot.length * UNIFORM_STRIDE - UNIFORM_STRIDE;
         };
@@ -440,8 +532,8 @@ export class GeoAxes extends Axes2D {
         for (const key of LINE_LAYERS) {
             if (style[key] === 'none') continue;
             paints.lines.push([key, add(style[key], WIDTHS[key] * scale)]);
-            if (CASED.includes(key) && zoom >= 12 && style.casing !== 'none') {
-                paints.casing.push([key, add(style.casing, WIDTHS[key] * scale + 2)]);
+            if (CASED.includes(key) && zoom > 11.5 && style.casing !== 'none') {
+                paints.casing.push([key, add(style.casing, WIDTHS[key] * scale + 2, Math.min(1, zoom - 11.5))]);
             }
         }
         this.paints = paints;
@@ -496,7 +588,10 @@ export class GeoAxes extends Axes2D {
             dev.queue.writeBuffer(buffer, 0, array);
             return [buffer, bind];
         };
-        [this.tileUniforms, this.tileBind] = write(this.tileUniforms, this.tileBind, tiles, pipelines.tileLayout);
+        // Slot 0 belongs to the background, which is never faded; the tiles follow.
+        const background = new Array<number>(UNIFORM_STRIDE / 4).fill(0);
+        background.splice(3, 3, 1, this.cell.w, this.cell.h);
+        [this.tileUniforms, this.tileBind] = write(this.tileUniforms, this.tileBind, background.concat(tiles), pipelines.tileLayout);
         [this.paintUniforms, this.paintBind] = write(this.paintUniforms, this.paintBind, paints, pipelines.paintLayout);
     }
 
@@ -519,37 +614,43 @@ export class GeoAxes extends Axes2D {
         paint(paints.land);
         pass.draw(3);
 
-        this.draws.forEach(({ buffers, scissor }, i) => {
+        // Layer by layer over all tiles: while two tiles are blended, what both contain stays unchanged.
+        const eachTile = (draw: (buffers: TileBuffers) => void) => this.draws.forEach(({ buffers, scissor }, i) => {
             pass.setScissorRect(...scissor);
-            pass.setBindGroup(0, this.tileBind!, [i * UNIFORM_STRIDE]);
-            for (const [key, offset] of paints.fills) {
+            pass.setBindGroup(0, this.tileBind!, [(i + 1) * UNIFORM_STRIDE]);
+            draw(buffers);
+        });
+        for (const [key, offset] of paints.fills) {
+            paint(offset);
+            eachTile(buffers => {
                 const layer = buffers.fills.get(key);
-                if (!layer) continue;
-                paint(offset);
+                if (!layer) return;
                 pass.setPipeline(pipelines.stencil);
                 pass.setVertexBuffer(0, layer.buffer);
                 pass.draw(3, layer.count);
                 pass.setPipeline(pipelines.cover);
                 pass.draw(3);
-            }
-            pass.setPipeline(pipelines.line);
-            const stroke = (key: LineLayer, offset: number) => {
+            });
+        }
+        pass.setPipeline(pipelines.line);
+        const stroke = (key: LineLayer, offset: number) => {
+            paint(offset);
+            eachTile(buffers => {
                 const layer = buffers.lines.get(key);
                 if (!layer) return;
-                paint(offset);
                 pass.setVertexBuffer(0, layer.buffer);
                 pass.draw(6, layer.count);
-            };
-            // Casings of all streets go below all street surfaces.
-            let cased = false;
-            for (const [key, offset] of paints.lines) {
-                if (!cased && CASED.includes(key)) {
-                    for (const [k, o] of paints.casing) stroke(k, o);
-                    cased = true;
-                }
-                stroke(key, offset);
+            });
+        };
+        // Casings of all streets go below all street surfaces.
+        let cased = false;
+        for (const [key, offset] of paints.lines) {
+            if (!cased && CASED.includes(key)) {
+                for (const [k, o] of paints.casing) stroke(k, o);
+                cased = true;
             }
-        });
+            stroke(key, offset);
+        }
     }
 
     protected override encodeBackground(pass: GPURenderPassEncoder, gpu: GpuContext): void {
@@ -573,6 +674,10 @@ export class GeoAxes extends Axes2D {
         this.labelBuf = this.labelUniforms = null;
         this.labelBind = null;
         this.labelled = null;
+        this.lastLevel = null;
+        this.shown.clear();
+        this.standing.clear();
+        this.fades.clear();
     }
 
     override releaseGpu(): void {

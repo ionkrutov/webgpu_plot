@@ -112,6 +112,8 @@ export abstract class Axes {
     abstract pxToData(px: number, py: number): { x: number; y: number };
     abstract zoomAround(dataX: number, dataY: number, factor: number): void;
     abstract zoomCentered(factor: number): void;
+    /** @internal Zoom by one step of the mouse wheel. */
+    wheelZoom(dataX: number, dataY: number, factor: number): void { this.zoomAround(dataX, dataY, factor); }
     /** Zooms to a pixel rectangle (figure px). */
     abstract zoomToPx(x0: number, y0: number, x1: number, y1: number): void;
     abstract panFrom(snap: ViewSnapshot, dxPx: number, dyPx: number): void;
