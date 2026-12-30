@@ -31,6 +31,7 @@ Use this map instead of exploring the whole tree; open only the files the task n
 - Axes decorations go through `Painter` so that screen and PDF share them; the data has a second CPU path for PDF (`line-vector.ts`, `Contour2D.paintVector`), and marker shapes exist both in `shaders.ts` and `vector-export.ts`.
 - `build.mjs` bundles `map-worker.ts` into the `virtual:map-worker` string.
 - The only font the build uses is `fonts/helvetica/roboto-13281/RobotoRegular-3m4L.ttf`.
+- Add fonts under `fonts/` only with a licence that allows redistribution (Apache, OFL, public domain).
 - 2D data is uploaded to the GPU relative to an origin to keep float32 precision.
 - The visible range and min/max decimation of solid lines are computed on the GPU.
 - `site/build.mjs` needs the library built first.
@@ -39,4 +40,3 @@ Use this map instead of exploring the whole tree; open only the files the task n
 
 - `ticks.ts` `getDateTickStep` falls back to one day: no ticks for spans under 3 s, too many around 20.5 days. Month ticks do not fall on the 1st.
 - Dashed lines with over 5000 visible points are stride-sampled, so peaks and NaN gaps can be lost (from reading the code, not run).
-- Many fonts under `fonts/` are unused and some have non-commercial or demo licences.
