@@ -7,6 +7,8 @@ export interface Pipelines3D {
     /** Bindings of the render pipelines: camera, item, points, colormap, per-point extra. */
     layout: GPUBindGroupLayout;
     tri: GPURenderPipeline;
+    /** Translucent faces: front faces only, without depth writes. */
+    blend: GPURenderPipeline;
     line: GPURenderPipeline;
     marker: GPURenderPipeline;
     /** Dash arc lengths; the three passes share arcLayout. */
@@ -29,20 +31,20 @@ export function createPipelines3D(device: GPUDevice, format: GPUTextureFormat, s
         label: '3d artist',
         entries: [
             { binding: 0, visibility: both, buffer: { type: 'uniform' } },
-            { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+            { binding: 1, visibility: both, buffer: { type: 'uniform' } },
             { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
             { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
             { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         ],
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    const make = (vs: string, fs: string, bias = 0): GPURenderPipeline =>
+    const make = (vs: string, fs: string, bias = 0, cullMode: GPUCullMode = 'none', depthWrite = true): GPURenderPipeline =>
         device.createRenderPipeline({
             layout: pipelineLayout,
             vertex: { module, entryPoint: vs },
             fragment: { module, entryPoint: fs, targets: [{ format, blend }] },
-            primitive: { topology: 'triangle-list' },
-            depthStencil: depth(bias),
+            primitive: { topology: 'triangle-list', cullMode },
+            depthStencil: { ...depth(bias), depthWriteEnabled: depthWrite },
             multisample: { count: sampleCount },
         });
     const compute = (code: GPUShaderModule, entryPoint: string, layout: GPUPipelineLayout) =>
@@ -62,6 +64,7 @@ export function createPipelines3D(device: GPUDevice, format: GPUTextureFormat, s
         layout,
         // Faces are pushed back slightly so that edges drawn on them stay visible.
         tri: make('vsTri', 'fsTri', 1),
+        blend: make('vsTri', 'fsTri', 1, 'back', false),
         line: make('vsLine', 'fsLine'),
         marker: make('vsMarker', 'fsMarker'),
         arcLayout,

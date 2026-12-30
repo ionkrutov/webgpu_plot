@@ -17,6 +17,8 @@ export { Contour2D } from "./contour2d.js";
 export { Axes3D } from "./axes3d.js";
 export { Line3D, Scatter3D, Surface3D, Contour3D } from "./artists3d.js";
 export type { FaceColor, EdgeColor } from "./artists3d.js";
+export { Box3D, Solid3D, Waveguide3D } from "./box3d.js";
+export type { Vec2, Vec3 } from "./box3d.js";
 export type { ColormapName } from "./colormap.js";
 export { COLORMAP_NAMES } from "./colormap.js";
 export { linspace, meshgrid, peaks } from "./grid-utils.js";

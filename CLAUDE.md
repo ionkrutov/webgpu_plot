@@ -18,7 +18,7 @@ Use this map instead of exploring the whole tree; open only the files the task n
 - Figure: `figure.ts` (DOM, toolbar, mouse, export), `figure-core.ts` (axes tree, render passes, no DOM), `layout.ts`
 - Axes: `axes.ts` (base), `axes2d.ts`, `axes3d.ts`, `geoaxes.ts` (maps, extends 2D)
 - 2D: `line.ts`, `line-gpu.ts`, `contour2d.ts`, `marker.ts`, `artist.ts`
-- 3D: `artists3d.ts`, `gpu-3d.ts`, `shaders3d.ts`
+- 3D: `artists3d.ts`, `box3d.ts` (boxes, waveguides, rings), `gpu-3d.ts`, `shaders3d.ts`
 - Contours: `contour.ts` (CPU), `contour-gpu.ts` (compute)
 - GPU: `gpu-context.ts` (shared device and pipelines), `gpu-utils.ts`, `shaders.ts` (large, search it rather than read it whole)
 - Maps: `map-tiles.ts` (Mercator, MVT decoding, cache), `map-worker.ts`, `map-gpu.ts`, `map-labels.ts`, `map-style.ts`

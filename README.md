@@ -4,7 +4,7 @@ WebGPU-accelerated 2D and 3D plotting for the browser with a MATLAB-like API.
 Everything is computed and rendered on the user's GPU; there is no server component (only maps download tiles from a tile server).
 
 - 2D: `plot`, `scatter`, `hold`, `subplot`, `legend`, `xlim`/`ylim`, linked axes, 200k+ points with NaN gaps
-- 3D: `plot3`, `scatter3`, `surf`, `mesh`, `contour3`, `contour`, colormaps, `colorbar`, orbit camera
+- 3D: `plot3`, `scatter3`, `surf`, `mesh`, `contour3`, `contour`, `addrect` / `parallelepiped` / `addwaveguide` / `addring` (FDTD-style structures), colormaps, `colorbar`, orbit camera
 - Maps: `geoplot`, `geoscatter` on vector maps with configurable colours
 - Interactive: pan, zoom, rectangle zoom, value inspector, PNG/JPEG/PDF export
 - Anti-aliased vector text, no DOM or canvas 2D for drawing

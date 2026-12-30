@@ -12,6 +12,7 @@ import type { HoldState } from "./axes.js";
 import { Axes3D } from "./axes3d.js";
 import type { Contour3D, Line3D, Scatter3D, Surface3D } from "./artists3d.js";
 import type { Contour2D } from "./contour2d.js";
+import type { Box3D, Vec3, Waveguide3D } from "./box3d.js";
 import type { ColormapName } from "./colormap.js";
 import { Figure } from "./figure.js";
 import type { GeoAxes, GeoLimits } from "./geoaxes.js";
@@ -151,6 +152,27 @@ export function surf(...args: unknown[]): Surface3D { return gca3().surf(...args
 export function mesh(...args: unknown[]): Surface3D { return gca3().mesh(...args); }
 /** contour3(Z [, levels]), contour3(X, Y, Z [, levels]): contour lines at their z level. */
 export function contour3(...args: unknown[]): Contour3D { return gca3().contour3(...args); }
+
+/** addrect({ x, 'x span', y, 'y span', z, 'z span', color, alpha }): a box as in Lumerical; see Axes3D.addrect. */
+export function addrect(...args: unknown[]): Box3D { return gca3().addrect(...args); }
+/** parallelepiped(corner, a, b, c [, { color, alpha }]): a corner and its three edge vectors. */
+export function parallelepiped(corner: Vec3, a: Vec3, b: Vec3, c: Vec3, ...args: unknown[]): Box3D {
+    return gca3().parallelepiped(corner, a, b, c, ...args);
+}
+
+/** addwaveguide({ poles | path, width, 'z min', 'z max' }): a curved waveguide; see Axes3D.addwaveguide. */
+export function addwaveguide(...args: unknown[]): Waveguide3D { return gca3().addwaveguide(...args); }
+/** addring({ 'inner radius', 'outer radius', 'theta start', 'theta stop', 'z min', 'z max' }). */
+export function addring(...args: unknown[]): Waveguide3D { return gca3().addring(...args); }
+
+/** alpha(0.5): opacity of all boxes, waveguides and rings of the current 3-D axes. */
+export function alpha(value: number): Axes3D { return axes3('alpha').alpha(value); }
+
+/** pan('on' | 'off'): moving the current 3-D axes with Shift-drag or right-drag. */
+export function pan(mode: 'on' | 'off'): Axes3D { return axes3('pan').pan(mode); }
+
+/** camproj('perspective' | 'orthographic') for the current 3-D axes. */
+export function camproj(mode: 'orthographic' | 'perspective'): Axes3D { return axes3('camproj').projection(mode); }
 
 /** contour(Z [, levels]), contour(X, Y, Z [, levels] [, { Colormap, Color, LineWidth }]): 2-D contour lines. */
 export function contour(...args: unknown[]): Contour2D { return gcf().gca2d().contour(...args); }

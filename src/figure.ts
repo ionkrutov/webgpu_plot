@@ -64,7 +64,7 @@ export class Figure extends FigureCore {
     private readonly unsubLabels: () => void;
 
     private mode: Mode = 'pan';
-    private panDrag: { ax: Axes; snap: ReturnType<Axes['getView']>; x: number; y: number; pan: boolean } | null = null;
+    private panDrag: { ax: Axes; snap: ReturnType<Axes['getView']>; x: number; y: number; pan: boolean; dolly: boolean; lastY: number } | null = null;
     private zoomDrag: { ax: Axes; x: number; y: number } | null = null;
 
     private rafId = 0;
@@ -92,6 +92,9 @@ export class Figure extends FigureCore {
         this.canvas.className = 'wgp-canvas';
         this.canvas.style.touchAction = 'none';
         this.canvas.style.cursor = 'grab';
+        // Focusable for the view keys of 3-D axes.
+        this.canvas.tabIndex = 0;
+        this.canvas.style.outline = 'none';
         this.zoomRectEl = this.div('wgp-zoom-rect');
         this.crosshairV = this.div('wgp-crosshair-v');
         this.crosshairH = this.div('wgp-crosshair-h');
@@ -309,17 +312,21 @@ export class Figure extends FigureCore {
         }, { signal });
 
         this.canvas.addEventListener('pointerdown', e => {
-            if (e.button !== 0 && e.button !== 2) return;
+            if (e.button > 2) return;
             const p = pos(e), ax = this.axesAt(p.x, p.y);
-            if (!ax || (e.button === 2 && !(ax instanceof Axes3D))) return;
+            // The right button only pans 3-D axes; the middle one needs their free camera.
+            const free = ax instanceof Axes3D && ax.freeCamera;
+            if (!ax || (e.button === 2 && !(ax instanceof Axes3D)) || (e.button === 1 && !free)) return;
             e.preventDefault();
+            this.canvas.focus({ preventScroll: true });
             this.active = ax;
             if (this.mode === 'zoomRegion' && !(ax instanceof Axes3D)) {
                 const s = clampToPlot(ax, p.x, p.y);
                 this.zoomDrag = { ax, x: s.x, y: s.y };
                 Object.assign(this.zoomRectEl.style, { left: `${s.x}px`, top: `${s.y}px`, width: '0px', height: '0px', display: 'block' });
             } else if (this.mode === 'pan' || ax instanceof Axes3D) {
-                this.panDrag = { ax, snap: ax.getView(), x: p.x, y: p.y, pan: e.shiftKey || e.button === 2 };
+                const dolly = free && (e.ctrlKey || e.metaKey);
+                this.panDrag = { ax, snap: ax.getView(), x: p.x, y: p.y, pan: e.shiftKey || e.button === 2, dolly, lastY: p.y };
                 this.canvas.style.cursor = 'grabbing';
             } else {
                 return;
@@ -337,7 +344,11 @@ export class Figure extends FigureCore {
                 });
             } else if (this.panDrag) {
                 const { ax, snap, x, y, pan } = this.panDrag;
-                if (ax instanceof Axes3D) ax.dragFrom(snap, p.x - x, p.y - y, pan);
+                if (this.panDrag.dolly) {
+                    // Ctrl-drag: up moves the camera closer.
+                    ax.zoomCentered(Math.exp((p.y - this.panDrag.lastY) * 0.01));
+                    this.panDrag.lastY = p.y;
+                } else if (ax instanceof Axes3D) ax.dragFrom(snap, p.x - x, p.y - y, pan);
                 else ax.panFrom(snap, p.x - x, p.y - y);
             } else {
                 const ax = this.axesAt(p.x, p.y);
@@ -363,6 +374,21 @@ export class Figure extends FigureCore {
         this.canvas.addEventListener('pointerup', finish, { signal });
         this.canvas.addEventListener('pointercancel', finish, { signal });
         this.canvas.addEventListener('pointerleave', () => { if (!this.panDrag && !this.zoomDrag) this.hideInspector(); }, { signal });
+        // Blender's number keys: 1 front, 3 right, 7 top (with Shift or Ctrl the opposite side),
+        // 5 perspective / orthographic, Home or . resets.
+        this.canvas.addEventListener('keydown', e => {
+            const ax = this.active;
+            if (!(ax instanceof Axes3D) || !ax.freeCamera || e.altKey) return;
+            const key = e.code.replace(/^(Digit|Numpad)/, '');
+            const opposite = e.shiftKey || e.ctrlKey;
+            if (key === '1') ax.standardView(opposite ? 'back' : 'front');
+            else if (key === '3') ax.standardView(opposite ? 'left' : 'right');
+            else if (key === '7') ax.standardView(opposite ? 'bottom' : 'top');
+            else if (key === '5') ax.projection(ax.projection() === 'perspective' ? 'orthographic' : 'perspective');
+            else if (key === 'Home' || key === 'Period' || key === 'Decimal') ax.resetView();
+            else return;
+            e.preventDefault();
+        }, { signal });
         this.canvas.addEventListener('dblclick', e => {
             const p = pos(e);
             this.axesAt(p.x, p.y)?.resetView();

@@ -27,7 +27,7 @@ export type Range = [number, number];
 /** Finite extent of the data of one artist. */
 export interface Extent3D { xyz: [Range, Range, Range]; c: Range }
 
-const emptyRange = (): Range => [Infinity, -Infinity];
+export const emptyRange = (): Range => [Infinity, -Infinity];
 
 export function extendRange(r: Range, values: ArrayLike<number>): Range {
     for (let i = 0; i < values.length; i++) {
@@ -49,7 +49,7 @@ interface Upload {
 }
 
 /** How the shaders draw an artist in the current frame (see the Item struct). */
-interface Style3D {
+export interface Style3D {
     rows?: number; cols?: number;
     topology?: 0 | 1 | 2;
     stroke: RGB | 'mapped';
@@ -58,6 +58,10 @@ interface Style3D {
     markerSize?: number; shape?: MarkerShape; sizePerPoint?: boolean;
     /** Vertex count of faces and instance counts of lines and markers. */
     faces?: number; lines?: number; markers?: number;
+    /** Boxes: skip the edges of faces that point away from the camera. */
+    frontEdges?: boolean;
+    /** A closed body: where it is cut open, the inside is drawn hatched. */
+    solid?: boolean;
 }
 
 function storage(dev: GPUDevice, label: string, bytes: number, data?: Float32Array<ArrayBuffer>): GPUBuffer {
@@ -92,8 +96,9 @@ function pack(
  */
 export abstract class Artist3D extends Artist<ViewState3D> {
     visible = true;
+    /** Face opacity; faces below 1 are drawn by encodeBlend() after everything opaque. */
+    get opacity(): number { return 1; }
     /** @internal */ owner: ArtistOwner | null = null;
-
     /** Call after changing the data or a property. */
     invalidate(): void {
         this.cached = null;
@@ -151,7 +156,7 @@ export abstract class Artist3D extends Artist<ViewState3D> {
         const [dash, gapPx] = st.dash ?? [0, 0];
         f.set([st.halfWidth ?? 0, dash, gapPx, st.markerSize ?? 0], 20);
         u.set([st.rows ?? up.points.length / 4, st.cols ?? 0, st.topology ?? 0, st.stroke === 'mapped' ? 1 : 0], 24);
-        u.set([st.faceMode ?? 0, st.shape === 'square' ? 1 : st.shape === 'diamond' ? 2 : 0, st.sizePerPoint ? 1 : 0, 0], 28);
+        u.set([st.faceMode ?? 0, st.shape === 'square' ? 1 : st.shape === 'diamond' ? 2 : 0, st.sizePerPoint ? 1 : 0, (st.frontEdges ? 1 : 0) | (st.solid ? 2 : 0)], 28);
         this.item ??= dev.createBuffer({ label: '3d item', size: ITEM_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
         dev.queue.writeBuffer(this.item, 0, f);
 
@@ -197,7 +202,7 @@ export abstract class Artist3D extends Artist<ViewState3D> {
         if (!this.visible || !this.bind || !st) return;
         const p = gpu.pipelines3d;
         const count = phase === DrawPhase.Fill ? st.faces : phase === DrawPhase.Stroke ? st.lines : st.markers;
-        if (!count) return;
+        if (!count || (phase === DrawPhase.Fill && this.opacity < 1)) return;
         pass.setPipeline(phase === DrawPhase.Fill ? p.tri : phase === DrawPhase.Stroke ? p.line : p.marker);
         pass.setBindGroup(0, this.bind);
         // Faces are plain vertices; lines and markers are instanced quads.
@@ -207,6 +212,15 @@ export abstract class Artist3D extends Artist<ViewState3D> {
     }
 
     protected drawLines(pass: GPURenderPassEncoder, count: number): void { pass.draw(6, count); }
+
+    /** Translucent faces. Only the near side is drawn, so that a body looks solid, not like a shell. */
+    encodeBlend(pass: GPURenderPassEncoder, gpu: GpuContext): void {
+        const st = this.style3, opacity = this.opacity;
+        if (!this.visible || !this.bind || !st?.faces || opacity >= 1 || opacity <= 0) return;
+        pass.setBindGroup(0, this.bind);
+        pass.setPipeline(gpu.pipelines3d.blend);
+        pass.draw(st.faces);
+    }
 
     /** Extra GPU resources of a subclass, created after the points are uploaded. */
     protected createData(_gpu: GpuContext, _points: number): void {}
@@ -311,6 +325,7 @@ export class Surface3D extends Artist3D {
             rows, cols, topology: 2,
             stroke: edge === 'flat' ? 'mapped' : edge === 'none' ? [0, 0, 0] : edge,
             fill: face === 'background' ? view.panel : Array.isArray(face) ? face : [0, 0, 0],
+            fillAlpha: this.opacity,
             faceMode: face === 'flat' ? 1 : face === 'interp' ? 2 : face === 'background' ? 3 : 0,
             halfWidth: this.lineWidth / 2,
             faces: face !== 'none' && grid ? 6 * (rows - 1) * (cols - 1) : 0,
