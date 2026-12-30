@@ -13,6 +13,11 @@
       "default": "./dist/webgpu-plot.js"
     },
     "./iife": "./dist/webgpu-plot.iife.js",
+    "./latex": {
+      "types": "./dist/latex.d.ts",
+      "default": "./dist/webgpu-plot-latex.js"
+    },
+    "./latex-iife": "./dist/webgpu-plot-latex.iife.js",
     "./package.json": "./package.json"
   },
   "sideEffects": false,
@@ -23,6 +28,8 @@
     "dist/webgpu-plot.js",
     "dist/webgpu-plot.js.map",
     "dist/webgpu-plot.iife.js",
+    "dist/webgpu-plot-latex.js",
+    "dist/webgpu-plot-latex.iife.js",
     "dist/*.d.ts",
     "!dist/demo.d.ts",
     "LICENSE",
@@ -61,6 +68,7 @@
     "@types/earcut": "^3.0.0",
     "earcut": "^3.0.2",
     "esbuild": "^0.27.3",
+    "mathjax-full": "^3.2.1",
     "opentype.js": "^1.3.4",
     "pbf": "^5.2.1",
     "typescript": "^5.9.3"

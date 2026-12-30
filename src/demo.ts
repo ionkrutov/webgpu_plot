@@ -1,9 +1,12 @@
 import {
     figure, subplot, plot, hold, title, xlabel, ylabel, zlabel, legend, grid, xlim, sgtitle, linkaxes, gca,
     plot3, scatter3, surf, mesh, contour3, colorbar, view, linspace, peaks,
-    MarkerStyle,
+    MarkerStyle, setLatexRenderer,
 } from "./index";
+import { latexToSvg } from "./latex";
 import type { MarkerShape } from "./index";
+
+setLatexRenderer(latexToSvg);
 
 const SHAPES: MarkerShape[] = ['o', 'square', 'diamond', '^', 'v', '>', '<', 'pentagram', 'hexagram', '+', '*', 'x'];
 
@@ -17,10 +20,10 @@ plot(t, t.map(Math.sin), "r-", { LineWidth: 2 });
 hold("on");
 plot(t, t.map(Math.cos), "b--");
 plot(t, t.map(v => Math.sin(v) * Math.cos(v)), "k:");
-title("sin / cos");
+title(String.raw`$\sin \alpha$ / $\cos \alpha$`, { interpreter: "latex" });
 xlabel("t");
 ylabel("amplitude");
-legend("sin", "cos", "sin·cos");
+legend(String.raw`$\sin t$`, String.raw`$\cos t$`, String.raw`$\sin t \cdot \cos t$`, { interpreter: "latex" });
 const ax1 = gca();
 
 // 2) marker shapes, one row per shape

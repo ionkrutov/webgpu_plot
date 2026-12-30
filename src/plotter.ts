@@ -38,6 +38,7 @@ export class Plotter {
             paddingXLabelToPlot:   opts.paddingXLabelToPlot ?? 6,
             paddingRight:          opts.paddingRight ?? 20,
             style,
+            interpreter:           opts.interpreter ?? 'none',
         };
         this.fontSource = { url: opts.fontUrl, data: opts.font };
     }

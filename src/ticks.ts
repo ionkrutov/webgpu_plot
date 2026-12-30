@@ -36,6 +36,27 @@ export function niceTicks(min: number, max: number, targetCount = 5): number[] {
  * Formats a tick value. When `step` is given and the value is so large relative to it that four
  * significant digits would make neighbouring ticks identical, enough decimals are shown instead.
  */
+/**
+ * The power of ten taken out of the tick labels of an axis with these limits, as MATLAB's automatic
+ * exponent does: 0 (none) unless the largest magnitude is at least 1e4 or below 1e-2.
+ */
+export function axisExponent(lo: number, hi: number): number {
+    const max = Math.max(Math.abs(lo), Math.abs(hi));
+    if (!(max > 0) || !Number.isFinite(max)) return 0;
+    const e = Math.floor(Math.log10(max));
+    return e >= 4 || e <= -3 ? e : 0;
+}
+
+/** "×10^n" in 'tex' markup. */
+export const exponentLabel = (e: number): string => `×10^{${e}}`;
+
+/** Label of the tick at `v` on an axis whose common factor is 10^e. */
+export function formatScaledTick(v: number, step: number, e: number): string {
+    // Dividing by a positive power of ten is exact where multiplying by a negative one is not.
+    const scale = (x: number) => e >= 0 ? x / 10 ** e : x * 10 ** -e;
+    return formatTick(scale(v), scale(step));
+}
+
 export function formatTick(v: number, step?: number): string {
     if (step !== undefined && step > 0 && Math.abs(v) >= step * 1000 && Math.abs(v) < 1e15) {
         const decimals = Math.min(12, Math.max(0, Math.ceil(-Math.log10(step))));
@@ -56,7 +77,9 @@ export function getInteriorTicks(min: number, max: number, minCount = 4): number
 /** Returns the tick step that getInteriorTicks would use for the given range. */
 export function getTickStep(min: number, max: number): number {
     const ticks = getInteriorTicks(min, max);
-    if (ticks.length >= 2) return ticks[1]! - ticks[0]!;
+    // The difference of two large ticks carries their rounding error, which would shift every tick of a deep zoom
+    // off the round values; the step itself is 1, 2 or 5 times a power of ten.
+    if (ticks.length >= 2) return Number((ticks[1]! - ticks[0]!).toPrecision(6));
     const range = niceNum(max - min, false);
     return niceNum(range / 5, true);
 }

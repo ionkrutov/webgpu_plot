@@ -4,6 +4,8 @@ import type { GpuContext } from "./gpu-context.js";
 import type { Line } from "./line.js";
 import type { AxisData, ResolvedOptions } from "./styles.js";
 import type { GridSlot, Insets, Rect } from "./layout.js";
+import type { Interpreter } from "./labels.js";
+import type { VectorPainter } from "./painter.js";
 
 /** What an Axes needs from its owning Figure. */
 export interface FigureHost {
@@ -17,6 +19,8 @@ export interface FigureHost {
 
 export type LegendLocation = 'northeast' | 'northwest' | 'southeast' | 'southwest';
 export type HoldState = boolean | 'on' | 'off';
+export interface TextOptions { interpreter?: Interpreter }
+export interface LegendOptions extends TextOptions { location?: LegendLocation }
 
 export interface ViewSnapshot { x0: number; x1: number; y0: number; y1: number }
 
@@ -28,8 +32,13 @@ export abstract class Axes {
     protected _title = '';
     protected _xlabel = '';
     protected _ylabel = '';
+    /** Interpreters given with a label; the others follow the figure option. */
+    protected labelInterpreters: { title?: Interpreter; xlabel?: Interpreter; ylabel?: Interpreter; zlabel?: Interpreter; legend?: Interpreter } = {};
     protected xGroup: Set<Axes> | null = null;
     protected yGroup: Set<Axes> | null = null;
+
+    /** Exponents fixed with tickExponent(); the other axes choose their own. */
+    protected fixedExponents: { x?: number; y?: number; z?: number } = {};
 
     /** Grid cell in figure pixels. */
     cell: Rect = { x: 0, y: 0, w: 0, h: 0 };
@@ -44,9 +53,32 @@ export abstract class Axes {
     get xlabelText(): string { return this._xlabel; }
     get ylabelText(): string { return this._ylabel; }
 
-    title(text: string): this  { this._title  = text; this.fig.requestRender(); return this; }
-    xlabel(text: string): this { this._xlabel = text; this.fig.requestRender(); return this; }
-    ylabel(text: string): this { this._ylabel = text; this.fig.requestRender(); return this; }
+    title(text: string, options?: TextOptions): this  { this._title  = text; return this.setLabelOptions('title', options); }
+    xlabel(text: string, options?: TextOptions): this { this._xlabel = text; return this.setLabelOptions('xlabel', options); }
+    ylabel(text: string, options?: TextOptions): this { this._ylabel = text; return this.setLabelOptions('ylabel', options); }
+
+    /**
+     * MATLAB's ax.XAxis.Exponent: tick labels are divided by 10^exponent and "×10^n" is written once
+     * at the end of the axis. 0 keeps full numbers, 'auto' (default) decides from the limits.
+     */
+    tickExponent(axis: 'x' | 'y' | 'z', exponent: number | 'auto'): this {
+        if (exponent === 'auto') delete this.fixedExponents[axis];
+        else if (Number.isInteger(exponent)) this.fixedExponents[axis] = exponent;
+        else throw new Error("tickExponent: the exponent must be an integer or 'auto'");
+        this.fig.requestRender();
+        return this;
+    }
+
+    protected setLabelOptions(kind: keyof Axes['labelInterpreters'], options?: TextOptions): this {
+        if (options?.interpreter) this.labelInterpreters[kind] = options.interpreter;
+        else delete this.labelInterpreters[kind];
+        this.fig.requestRender();
+        return this;
+    }
+
+    protected interpreterOf(kind: keyof Axes['labelInterpreters']): Interpreter {
+        return this.labelInterpreters[kind] ?? this.fig.opts.interpreter;
+    }
 
     // =====================================================================
     // Content, decorations and limits
@@ -63,7 +95,7 @@ export abstract class Axes {
     abstract hold(state?: HoldState): this;
     abstract cla(): this;
     abstract grid(state?: HoldState): this;
-    abstract legend(...args: Array<string | false | { location?: LegendLocation }>): this;
+    abstract legend(...args: Array<string | false | LegendOptions>): this;
     abstract axis(mode: 'equal' | 'auto' | 'tight'): this;
 
     abstract xlim(): [number, number];
@@ -139,6 +171,8 @@ export abstract class Axes {
     /** True for axes that need the extra depth-tested pass (encodeDraw3D) after the 2-D pass. */
     get hasDepthPass(): boolean { return false; }
     encodeDraw3D(_pass: GPURenderPassEncoder, _texW: number, _texH: number): void {}
+    /** Paints the axes as vectors; false when it can only be exported as a picture. */
+    paintVector(_out: VectorPainter): boolean { return false; }
     /** Releases every GPU resource (device change / destroy). */
     abstract releaseGpu(): void;
 }

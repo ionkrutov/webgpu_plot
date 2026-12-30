@@ -3,7 +3,8 @@ import type { Font } from "opentype.js";
 import { Axes2D } from "./axes2d.js";
 import type { Contour2D } from "./contour2d.js";
 import { parseColor, parseFormat } from "./format.js";
-import { pushText, textMesh } from "./font-utils.js";
+import { textMesh } from "./font-utils.js";
+import type { Painter, VectorPainter } from "./painter.js";
 import type { GpuContext } from "./gpu-context.js";
 import type { Insets, Rect } from "./layout.js";
 import type { Line } from "./line.js";
@@ -234,11 +235,12 @@ export class GeoAxes extends Axes2D {
 
     override insets(): Insets {
         const o = this.fig.opts, capH = o.fontSize * 0.75;
+        const title = this.overhang('title'), x = this.overhang('xlabel'), y = this.overhang('ylabel');
         return {
-            l: o.paddingLeft + (this._ylabel ? capH + o.paddingYLabelToYTicks + 4 : 0),
+            l: o.paddingLeft + (this._ylabel ? capH + o.paddingYLabelToYTicks + 4 : 0) + y.above + y.below,
             r: o.paddingRight,
-            t: o.paddingTop + (this._title ? o.titleFontSize * 0.75 + o.paddingTitleToPlot : 0),
-            b: o.paddingBottom + (this._xlabel ? capH + o.paddingXLabelToPlot + 4 : 0),
+            t: o.paddingTop + (this._title ? o.titleFontSize * 0.75 + o.paddingTitleToPlot : 0) + title.above + title.below,
+            b: o.paddingBottom + (this._xlabel ? capH + o.paddingXLabelToPlot + 4 : 0) + x.above + x.below,
         };
     }
 
@@ -319,17 +321,17 @@ export class GeoAxes extends Axes2D {
 
     override get hasMapPass(): boolean { return this.basemap !== null; }
 
-    protected override decorate(
-        font: Font, tris: number[], text: number[],
-        rect: (out: number[], x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void,
-    ): void {
+    protected override decorate(font: Font, p: Painter): void {
         if (!this.basemap || !this.attribution) return;
         const style = this.mapStyle, size = Math.max(9, Math.round(this.fig.opts.fontSize * 0.7));
         const mesh = textMesh(this.attribution, font, size);
         const x = this.plotR - mesh.width - 8, y = this.plotB - size - 6;
-        rect(tris, x, y, this.plotR - 1, this.plotB - 1, ...rgbOf(style.textHalo));
-        pushText(text, mesh, x + 4, this.plotB - 5, this.cell.w, this.cell.h, ...rgbOf(style.text));
+        p.rect(x, y, this.plotR - 1, this.plotB - 1, rgbOf(style.textHalo));
+        p.text({ text: this.attribution, size }, x + 4, this.plotB - 5, rgbOf(style.text));
     }
+
+    /** Maps are exported as a picture. */
+    override paintVector(_out: VectorPainter): boolean { return false; }
 
     override prepare(): void {
         super.prepare();

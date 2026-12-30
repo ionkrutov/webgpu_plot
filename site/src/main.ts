@@ -102,7 +102,7 @@ async function main(): Promise<void> {
         status.textContent = 'Running…';
         try {
             const p = prepare(model.getValue(), endLine);
-            runner.run(p.code, !p.usesImport);
+            runner.run(p.code, !p.usesImport, p.usesLatex);
         } catch (e) {
             status.textContent = 'Error';
             print('error', e instanceof Error ? e.message : String(e));

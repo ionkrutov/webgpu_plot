@@ -2,6 +2,10 @@
 
 The distributed bundles (`dist/webgpu-plot.js`, `dist/webgpu-plot.iife.js`) include the following third-party software and data.
 
+## MathJax and mhchemparser (LaTeX module only)
+
+`dist/webgpu-plot-latex.js` and `dist/webgpu-plot-latex.iife.js` include MathJax (mathjax-full 3, copyright the MathJax Consortium) and mhchemparser (copyright Martin Hensel), both licensed under the Apache License, Version 2.0, whose text is given below for Roboto.
+
 ## Roboto Regular (bundled default font)
 
 Copyright 2011 Google Inc. Licensed under the Apache License, Version 2.0.

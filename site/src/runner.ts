@@ -24,11 +24,11 @@ export class Runner {
         });
     }
 
-    run(code: string, injectGlobals: boolean): void {
+    run(code: string, injectGlobals: boolean, latex: boolean): void {
         this.stop();
         const frame = document.createElement('iframe');
         frame.setAttribute('sandbox', 'allow-scripts allow-downloads');
-        frame.srcdoc = this.document(code, injectGlobals);
+        frame.srcdoc = this.document(code, injectGlobals, latex);
         this.host.appendChild(frame);
         this.frame = frame;
     }
@@ -38,12 +38,15 @@ export class Runner {
         this.frame = null;
     }
 
-    private document(code: string, injectGlobals: boolean): string {
+    private document(code: string, injectGlobals: boolean, latex: boolean): string {
         const lib = new URL('webgpu-plot.iife.js', document.baseURI).href;
+        // MathJax is large, so only code that imports it loads it.
+        const mathjax = latex ? `<script src="${new URL('webgpu-plot-latex.iife.js', document.baseURI).href}"></script>` : '';
         // "<" is escaped so the code can never close the surrounding script element.
         const payload = JSON.stringify({ code, injectGlobals }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
         return `<!doctype html><html><head><meta charset="utf-8"><style>${CSS}</style></head><body>
 <script src="${lib}"></script>
+${mathjax}
 <script>
 const post = msg => parent.postMessage({ __wgp: 1, msg }, '*');
 const show = a => {

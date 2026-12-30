@@ -19,7 +19,7 @@ function findMonaco() {
 }
 const monaco = findMonaco();
 
-for (const f of ['webgpu-plot.iife.js', 'index.d.ts']) {
+for (const f of ['webgpu-plot.iife.js', 'webgpu-plot-latex.iife.js', 'index.d.ts']) {
     if (!existsSync(join(libDist, f))) throw new Error(`${join(libDist, f)} not found; build the library first (npm run build)`);
 }
 
@@ -42,7 +42,7 @@ await build({
 });
 
 // The sandboxed runner loads the library as a classic script.
-copyFileSync(join(libDist, 'webgpu-plot.iife.js'), join(out, 'webgpu-plot.iife.js'));
+for (const f of ['webgpu-plot.iife.js', 'webgpu-plot-latex.iife.js']) copyFileSync(join(libDist, f), join(out, f));
 copyFileSync(join(here, 'src/index.html'), join(out, 'index.html'));
 copyFileSync(join(here, 'src/style.css'), join(out, 'style.css'));
 

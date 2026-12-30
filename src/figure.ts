@@ -9,7 +9,9 @@ import type { FontSource } from "./font.js";
 import { GpuContext } from "./gpu-context.js";
 import { enumerateAdapters } from "./gpu-utils.js";
 import type { AdapterOption } from "./gpu-utils.js";
-import { buildSimplePdf } from "./pdf.js";
+import { PdfPage } from "./pdf.js";
+import { PdfPainter } from "./vector-export.js";
+import { onLabelsChanged } from "./labels.js";
 import type { FigureOptions, ResolvedOptions } from "./styles.js";
 
 type Mode = 'pan' | 'zoomRegion' | 'inspect';
@@ -59,6 +61,7 @@ export class Figure extends FigureCore {
     private adapters: AdapterOption[] = [];
     private currentAdapter: AdapterOption | null = null;
     private unsubLost: (() => void) | null = null;
+    private readonly unsubLabels: () => void;
 
     private mode: Mode = 'pan';
     private panDrag: { ax: Axes; snap: ReturnType<Axes['getView']>; x: number; y: number; pan: boolean } | null = null;
@@ -153,6 +156,7 @@ export class Figure extends FigureCore {
         this.bindPointerEvents();
         this.resizeObserver = new ResizeObserver(() => this.requestRender());
         this.resizeObserver.observe(this.container);
+        this.unsubLabels = onLabelsChanged(() => this.requestRender());
 
         const host = typeof container === 'string' ? document.querySelector(container) : container ?? document.body;
         if (!host) throw new Error(`Figure: container "${String(container)}" not found`);
@@ -403,12 +407,53 @@ export class Figure extends FigureCore {
         return new Promise((res, rej) => off.toBlob(b => b ? res(b) : rej(new Error('Image export failed')), type, quality));
     }
 
+    /**
+     * Renders the figure as a one-page PDF of the same size in CSS px. 2-D axes are vectors (text as
+     * outlines); 3-D axes and maps are lossless pictures at `resolution` pixels per CSS px.
+     */
+    async toPdf(resolution = 3): Promise<Blob> {
+        await this.ready;
+        this.render();
+        const gpu = this.gpu, ctx = this.canvasCtx, font = this.font;
+        const cw = this.container.clientWidth, ch = this.container.clientHeight;
+        if (!gpu || !ctx || !font || cw === 0 || ch === 0) throw new Error('PDF export: the figure is not visible');
+        const page = new PdfPage(cw, ch);
+        const pictures: Axes[] = [];
+        this.paintVector(new PdfPainter(page, font), cw, ch, a => pictures.push(a));
+        if (pictures.length) this.addPictures(page, pictures, cw, ch, resolution, gpu.device.limits.maxTextureDimension2D);
+        return page.build();
+    }
+
+    private addPictures(page: PdfPage, axes: readonly Axes[], cw: number, ch: number, resolution: number, limit: number): void {
+        const scale = Math.min(resolution, limit / cw, limit / ch);
+        const off = document.createElement('canvas');
+        off.width = Math.floor(cw * scale); off.height = Math.floor(ch * scale);
+        const c2d = off.getContext('2d', { willReadFrequently: true })!;
+        this.canvas.width = off.width; this.canvas.height = off.height;
+        this.renderTo(this.canvasCtx!.getCurrentTexture().createView(), cw, ch, scale);
+        // Same task as the render, see toBlob().
+        c2d.drawImage(this.canvas, 0, 0);
+        this.render();
+
+        for (const a of axes) {
+            const x0 = Math.round(a.cell.x * scale), y0 = Math.round(a.cell.y * scale);
+            const w = Math.min(off.width, Math.round((a.cell.x + a.cell.w) * scale)) - x0;
+            const h = Math.min(off.height, Math.round((a.cell.y + a.cell.h) * scale)) - y0;
+            if (w <= 0 || h <= 0) continue;
+            const rgba = c2d.getImageData(x0, y0, w, h).data;
+            const rgb = new Uint8Array(w * h * 3);
+            for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
+                rgb[i] = rgba[j]!; rgb[i + 1] = rgba[j + 1]!; rgb[i + 2] = rgba[j + 2]!;
+            }
+            page.image(x0 / scale, y0 / scale, w / scale, h / scale, w, h, rgb);
+        }
+    }
+
     /** Saves the figure as PNG, JPEG or PDF through a browser download. */
     async download(format: ExportFormat = 'png', filename?: string): Promise<void> {
         let blob: Blob, ext: string;
         if (format === 'pdf') {
-            const jpeg = new Uint8Array(await (await this.toBlob('image/jpeg')).arrayBuffer());
-            blob = buildSimplePdf(jpeg, this.canvas.width, this.canvas.height);
+            blob = await this.toPdf();
             ext = 'pdf';
         } else {
             blob = await this.toBlob(format === 'png' ? 'image/png' : 'image/jpeg');
@@ -433,6 +478,7 @@ export class Figure extends FigureCore {
         this.destroyed = true;
         this.abort.abort();
         this.resizeObserver.disconnect();
+        this.unsubLabels();
         if (this.rafId) cancelAnimationFrame(this.rafId);
         this.unsubLost?.();
         this.destroyCore();

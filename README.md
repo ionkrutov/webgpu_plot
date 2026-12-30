@@ -66,6 +66,31 @@ Without a bundler, load it from a CDN:
 
 or use the global build: `<script src=".../webgpu-plot/dist/webgpu-plot.iife.js">` exposes `WebGPUPlot`.
 
+## Formulas
+
+Titles, axis labels and legend entries are plain text by default. `interpreter: "tex"` reads a small subset of TeX (`\alpha`, `x^2`, `a_{ij}`); `"latex"` typesets formulas between `$…$` with MathJax, which is a separate module (about 1.8 MB minified) so that it costs nothing unless imported:
+
+```ts
+import { plot, title, xlabel, setLatexRenderer } from "webgpu-plot";
+import { latexToSvg } from "webgpu-plot/latex";
+
+setLatexRenderer(latexToSvg);
+
+plot([1, 4, 9]);
+title(String.raw`$\sum_{i=1}^{n} x_i^2$`, { interpreter: "latex" });
+xlabel(String.raw`\omega_0, rad/s`, { interpreter: "tex" });
+```
+
+With the global builds, include `webgpu-plot-latex.iife.js` and call `WebGPUPlot.setLatexRenderer(WebGPUPlotLatex.latexToSvg)`. The `interpreter` option of `setup()` sets the default for all labels.
+
+## Large and small numbers
+
+As in MATLAB, when the axis limits reach 1e4 or stay below 1e-2, a common "×10ⁿ" is taken out of the tick labels. `gca().tickExponent("x", 0)` keeps full numbers, another integer fixes the exponent, `"auto"` restores the default.
+
+## PDF export
+
+`saveas("pdf")`, the toolbar button and `figure.toPdf()` write a one-page PDF of the figure's size. 2-D axes are vectors: lines are thinned to what is visible on paper (peaks and gaps are kept), and text is drawn as glyph outlines, so it cannot be selected or searched. 3-D axes and maps are embedded as lossless pictures.
+
 ## Maps
 
 ```ts
@@ -106,4 +131,4 @@ setup({ fontSize: 14, style: matlabStyle(), fontUrl: "/fonts/MyFont.ttf" });
 
 ## License
 
-MIT. The bundle includes Roboto (Apache-2.0), opentype.js (MIT) and earcut (ISC); see `THIRD_PARTY_NOTICES.md`.
+MIT. The bundle includes Roboto (Apache-2.0), opentype.js (MIT) and earcut (ISC), the LaTeX module MathJax and mhchemparser (Apache-2.0); see `THIRD_PARTY_NOTICES.md`.

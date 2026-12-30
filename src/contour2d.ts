@@ -8,6 +8,7 @@ import { contourSegments } from "./contour.js";
 import type { Grid } from "./contour.js";
 import { ContourMarch } from "./contour-gpu.js";
 import type { GpuContext } from "./gpu-context.js";
+import type { VectorPainter } from "./painter.js";
 import type { RGB, RGBA } from "./styles.js";
 
 /** Cells searched on each side of the mouse by the data tip. */
@@ -108,6 +109,30 @@ export class Contour2D extends Artist2D {
             ...(this.fixed ?? [0, 0, 0]), this.fixed ? 1 : 0,
             this._lineWidth / 2, lo - this.originZ(), hi > lo ? 1 / (hi - lo) : 0, 0,
         ]));
+    }
+
+    /** @internal Vector export: the segments of every level, computed on the CPU. */
+    paintVector(out: VectorPainter, toX: (v: number) => number, toY: (v: number) => number): void {
+        if (!this._visible) return;
+        const lo = this.levels[0] ?? 0, hi = this.levels[this.levels.length - 1] ?? 1;
+        const rgb = [0, 0, 0];
+        for (const level of this.levels) {
+            const s = contourSegments(this.data, level);
+            // Segments of neighbouring cells share end points: join them where they follow each other.
+            const paths: number[][] = [];
+            let path: number[] = [];
+            for (let k = 0; k + 3 < s.length; k += 4) {
+                const ax = toX(s[k]!), ay = toY(s[k + 1]!), bx = toX(s[k + 2]!), by = toY(s[k + 3]!);
+                if (path.length && Math.abs(path[path.length - 2]! - ax) < 1e-6 && Math.abs(path[path.length - 1]! - ay) < 1e-6) {
+                    path.push(bx, by);
+                } else paths.push(path = [ax, ay, bx, by]);
+            }
+            if (this.fixed) out.stroke(paths, this.color, this._lineWidth);
+            else {
+                lookup(this.lut, level, lo, hi, rgb, 0);
+                out.stroke(paths, [rgb[0]!, rgb[1]!, rgb[2]!, 1], this._lineWidth);
+            }
+        }
     }
 
     override encodeCompute(pass: GPUComputePassEncoder, _gpu: GpuContext): void {

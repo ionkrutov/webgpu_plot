@@ -1,3 +1,5 @@
+import type { Interpreter } from "./labels.js";
+
 // ---------------------------------------------------------------------------
 // Style classes — visual appearance of the plot (defaults mimic ggplot2 theme_gray)
 // ---------------------------------------------------------------------------
@@ -133,6 +135,11 @@ export interface PlotterOptions {
     font?: ArrayBuffer | Uint8Array;
     /** Show grid lines. Default: true */
     grid?: boolean;
+    /**
+     * How titles, axis labels and legend entries are read: 'none' (as is), 'tex' (\\alpha, x^2, a_{ij})
+     * or 'latex' (formulas between $…$, see setLatexRenderer). Default: 'none'.
+     */
+    interpreter?: Interpreter;
 
     // --- Padding dimensions (all in pixels) ---
 
@@ -190,6 +197,7 @@ export interface ResolvedOptions {
     paddingXLabelToPlot: number;
     paddingRight: number;
     style: PlotStyle;
+    interpreter: Interpreter;
 }
 
 // ---------------------------------------------------------------------------

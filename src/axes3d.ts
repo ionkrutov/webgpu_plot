@@ -9,11 +9,13 @@ import { buildLut, lookup, LUT_SIZE } from "./colormap.js";
 import type { ColormapName } from "./colormap.js";
 import { COLOR_ORDER, parseColor } from "./format.js";
 import { pushText, textMesh } from "./font-utils.js";
+import { labelMesh, labelOverhang } from "./labels.js";
+import type { TextOptions } from "./axes.js";
 import { GrowBuffer } from "./gpu-utils.js";
 import type { Insets, Rect } from "./layout.js";
 import { MarkerStyle } from "./styles.js";
 import type { RGB } from "./styles.js";
-import { getTickStep, formatTick, niceTicks } from "./ticks.js";
+import { getTickStep, niceTicks, axisExponent, exponentLabel, formatScaledTick } from "./ticks.js";
 
 /** Radius (box units) of the sphere that is fitted into the plot area. */
 const FIT_RADIUS = 1.75;
@@ -62,6 +64,7 @@ export class Axes3D extends Axes implements ArtistOwner {
     private rng: [number, number][] = [[0, 1], [0, 1], [0, 1]];
     private tickVals: number[][] = [[], [], []];
     private tickText: string[][] = [[], [], []];
+    private exponents = [0, 0, 0];
     private limDirty = true;
 
     // colours
@@ -191,7 +194,7 @@ export class Axes3D extends Axes implements ArtistOwner {
         return this.add(new Contour3D(g.x, g.y, g.z, g.rows, g.cols, levels));
     }
 
-    zlabel(text: string): this { this.zlabelText = text; this.host.requestRender(); return this; }
+    zlabel(text: string, options?: TextOptions): this { this.zlabelText = text; return this.setLabelOptions('zlabel', options); }
     get zlabelValue(): string { return this.zlabelText; }
 
     override plot(..._args: unknown[]): never {
@@ -366,7 +369,9 @@ export class Axes3D extends Axes implements ArtistOwner {
             this.rng[k] = [mid - half, mid + half];
             const t = inclusiveTicks(this.rng[k]![0], this.rng[k]![1]);
             this.tickVals[k] = t.values;
-            this.tickText[k] = t.values.map(v => formatTick(v, t.step));
+            const e = this.fixedExponents[(['x', 'y', 'z'] as const)[k]!] ?? axisExponent(...this.rng[k]!);
+            this.exponents[k] = e;
+            this.tickText[k] = t.values.map(v => formatScaledTick(v, t.step, e));
         }
         this.cRange = this.cLimManual ?? this.colorExtent();
         this.cbTicks = inclusiveTicks(this.cRange[0], this.cRange[1]);
@@ -376,7 +381,10 @@ export class Axes3D extends Axes implements ArtistOwner {
 
     override insets(): Insets {
         const o = this.host.opts;
-        const titleH = this.titleText ? o.titleFontSize * 0.75 + o.paddingTitleToPlot : 0;
+        const over = this.titleText && this.host.font
+            ? labelOverhang(labelMesh(this.titleText, this.host.font, o.titleFontSize, this.interpreterOf('title')), o.titleFontSize)
+            : { above: 0, below: 0 };
+        const titleH = this.titleText ? o.titleFontSize * 0.75 + o.paddingTitleToPlot + over.above + over.below : 0;
         return {
             l: o.paddingLeft + 24,
             r: o.paddingRight + 24 + (this.colorbarOn ? 76 : 0),
@@ -576,6 +584,17 @@ export class Axes3D extends Axes implements ArtistOwner {
                 const d = 16 + 2 * maxExtent + extent;
                 pushText(text, m, mid[0] + nx * d - m.width / 2, mid[1] + ny * d + capH / 2, w, h, tr, tg, tb);
             }
+            const e = this.exponents[k]!;
+            if (e) {
+                // Past the far end of the axis, on the side of the tick labels.
+                const m = labelMesh(exponentLabel(e), font, fs, 'tex');
+                const end = p1[1] < p0[1] || (k !== 2 && p1[0] > p0[0]) ? p1 : p0;
+                const other = end === p1 ? p0 : p1;
+                const ux = (end[0] - other[0]) / len, uy = (end[1] - other[1]) / len;
+                const d = 14 + maxExtent;
+                pushText(text, m, end[0] + nx * d + ux * (m.width / 2 + 8) - m.width / 2,
+                    end[1] + ny * d + uy * (capH + 8) + capH / 2, w, h, tr, tg, tb);
+            }
         };
         for (const k of [0, 1]) {
             let best: [number, number] = [-1, -1], bestY = -Infinity;
@@ -593,8 +612,9 @@ export class Axes3D extends Axes implements ArtistOwner {
         drawAxis(2, zBest[0], zBest[1]);
 
         if (this.titleText) {
-            const m = textMesh(this.titleText, font, o.titleFontSize);
-            pushText(text, m, (this.pL + this.pR) / 2 - m.width / 2, this.pT - 4 - o.paddingTitleToPlot, w, h, tr, tg, tb);
+            const m = labelMesh(this.titleText, font, o.titleFontSize, this.interpreterOf('title'));
+            const below = labelOverhang(m, o.titleFontSize).below;
+            pushText(text, m, (this.pL + this.pR) / 2 - m.width / 2, this.pT - 4 - o.paddingTitleToPlot - below, w, h, tr, tg, tb);
         }
         if (this.colorbarOn) this.buildColorbar(front, text, font, w, h, cx, cy, thick);
 
@@ -637,10 +657,12 @@ export class Axes3D extends Axes implements ArtistOwner {
         for (let i = 0; i < 4; i++) thick(front, corners[i]!, corners[(i + 1) % 4]!, 1, border);
         const [tr, tg, tb] = style.axisColor;
         const capH = fs * 0.75;
+        const e = axisExponent(lo, hi);
+        if (e) pushText(text, labelMesh(exponentLabel(e), font, fs, 'tex'), x0, y0 - 6, w, h, tr, tg, tb);
         this.cbTicks.values.forEach(v => {
             const y = y1 - (v - lo) / (hi - lo) * (y1 - y0);
             thick(front, [x1, y], [x1 + 4, y], 1, border);
-            const m = textMesh(formatTick(v, this.cbTicks.step), font, fs);
+            const m = textMesh(formatScaledTick(v, this.cbTicks.step, e), font, fs);
             pushText(text, m, x1 + 8, y + capH / 2, w, h, tr, tg, tb);
         });
     }

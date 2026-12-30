@@ -3,9 +3,9 @@ import type { Font } from "opentype.js";
 import { GrowBuffer } from "./gpu-utils.js";
 import type { GpuContext } from "./gpu-context.js";
 import { Axes } from "./axes.js";
-import type { HoldState, LegendLocation, ViewSnapshot } from "./axes.js";
+import type { HoldState, LegendLocation, LegendOptions, ViewSnapshot } from "./axes.js";
 import { DASH_PATTERNS } from "./line-gpu.js";
-import { DRAW_PHASES } from "./artist.js";
+import { DRAW_PHASES, DrawPhase } from "./artist.js";
 import type { ViewState } from "./artist.js";
 import { Line } from "./line.js";
 import type { LineInit } from "./line.js";
@@ -17,13 +17,19 @@ import type { LineProps, SeriesSpec } from "./plot-args.js";
 import { COLOR_ORDER, parseColor, parseFormat } from "./format.js";
 import { MarkerStyle } from "./styles.js";
 import type { AxisData, RGB, RGBA } from "./styles.js";
-import { pushText, pushTextRotated, textMesh } from "./font-utils.js";
+import { textMesh } from "./font-utils.js";
+import { labelMesh, labelOverhang } from "./labels.js";
+import { GpuPainter } from "./painter.js";
+import type { Painter, VectorPainter } from "./painter.js";
+import { paintLine } from "./line-vector.js";
+import type { PlotMap } from "./line-vector.js";
 import {
     niceTicks, getTickStep, ticksFromStep, categoricalTicks,
-    getDateTickStep, dateTicksFromStep, formatTick, formatDateTick,
+    getDateTickStep, dateTicksFromStep, formatDateTick,
+    axisExponent, exponentLabel, formatScaledTick,
 } from "./ticks.js";
 import type { Insets, Rect } from "./layout.js";
-import { pushMarkerQuad, resolveMarker } from "./marker.js";
+import { resolveMarker } from "./marker.js";
 
 type AxisKind = 'number' | 'date' | 'category';
 /** Plotted content of 2-D axes, kept in creation order. */
@@ -113,6 +119,8 @@ export class Axes2D extends Axes {
     private xTickStep = 1; private yTickStep = 1;
     private lastXSpan = -1; private lastYSpan = -1;
     private yTickMaxWidthPx = 0;
+    /** Common power of ten of the tick labels; 0 means none. */
+    private xExponent = 0; private yExponent = 0;
 
     // ---- layout (CSS px) ----
     /** Plot area in px relative to the cell. */
@@ -242,14 +250,15 @@ export class Axes2D extends Axes {
      * legend('off')            – hide
      * legend({ location })     – show at 'northeast' | 'northwest' | 'southeast' | 'southwest'
      */
-    legend(...args: Array<string | false | { location?: LegendLocation }>): this {
+    legend(...args: Array<string | false | LegendOptions>): this {
         const names = args.filter((a): a is string => typeof a === 'string');
-        const opt = args.find((a): a is { location?: LegendLocation } => typeof a === 'object');
+        const opt = args.find((a): a is LegendOptions => typeof a === 'object');
         if (args[0] === false || (names.length === 1 && names[0] === 'off')) {
             this.legendOn = false;
         } else {
             names.forEach((n, i) => { const s = this._series[i]; if (s) s.displayName = n; });
             if (opt?.location) this.legendLocation = opt.location;
+            if (opt?.interpreter) this.labelInterpreters.legend = opt.interpreter;
             this.legendOn = true;
         }
         this.fig.requestRender();
@@ -621,12 +630,17 @@ export class Axes2D extends Axes {
         this.xTicks = axisTicks(this.xAxis, this.vx0, this.vx1, xSpan, xChanged, true);
         this.yTicks = axisTicks(this.yAxis, this.vy0, this.vy1, ySpan, yChanged, false);
 
-        const label = (st: AxisState, step: number) => (v: number) =>
+        const exponent = (st: AxisState, lo: number, hi: number, fixed: number | undefined) =>
+            st.kind === 'category' || st.kind === 'date' ? 0 : fixed ?? axisExponent(lo, hi);
+        this.xExponent = exponent(this.xAxis, this.vx0, this.vx1, this.fixedExponents.x);
+        this.yExponent = exponent(this.yAxis, this.vy0, this.vy1, this.fixedExponents.y);
+
+        const label = (st: AxisState, step: number, e: number) => (v: number) =>
             st.kind === 'category' ? (st.labels[Math.round(v)] ?? '')
           : st.kind === 'date'     ? formatDateTick(v, step)
-          :                          formatTick(v, step);
-        this.xTickLabels = this.xTicks.map(label(this.xAxis, this.xTickStep));
-        this.yTickLabels = this.yTicks.map(label(this.yAxis, this.yTickStep));
+          :                          formatScaledTick(v, step, e);
+        this.xTickLabels = this.xTicks.map(label(this.xAxis, this.xTickStep, this.xExponent));
+        this.yTickLabels = this.yTicks.map(label(this.yAxis, this.yTickStep, this.yExponent));
 
         // Fixed reserve keeps the plot frame stable while zooming; it grows only for unusually wide labels.
         const reserve = textMesh('-0.000', font, fs).width;
@@ -643,12 +657,26 @@ export class Axes2D extends Axes {
         const o = this.fig.opts;
         const capH = o.fontSize * 0.75, titleCapH = o.titleFontSize * 0.75;
         const out = this.tickOutPx();
+        const title = this.overhang('title'), x = this.overhang('xlabel'), y = this.overhang('ylabel');
         return {
-            l: o.paddingLeft + (this._ylabel ? capH + o.paddingYLabelToYTicks : 0) + this.yTickMaxWidthPx + out + 4,
+            l: o.paddingLeft + (this._ylabel ? capH + o.paddingYLabelToYTicks : 0) + y.above + y.below + this.yTickMaxWidthPx + out + 4,
             r: o.paddingRight,
-            t: o.paddingTop + (this._title ? titleCapH + o.paddingTitleToPlot : 0),
-            b: o.paddingBottom + (this._xlabel ? capH + o.paddingXLabelToPlot : 0) + capH + out + 4,
+            t: o.paddingTop + (this._title ? titleCapH + o.paddingTitleToPlot : 0) + title.above + title.below
+                + (this.yExponent ? this.exponentRow() : 0),
+            b: o.paddingBottom + (this._xlabel ? capH + o.paddingXLabelToPlot : 0) + x.above + x.below + capH + out + 4
+                + (this.xExponent ? this.exponentRow() : 0),
         };
+    }
+
+    /** Height taken by a "×10^n" line, superscript included. */
+    private exponentRow(): number { return Math.round(this.fig.opts.fontSize * 1.25); }
+
+    /** Extra room taken by a tall formula in the title or an axis label. */
+    protected overhang(kind: 'title' | 'xlabel' | 'ylabel'): { above: number; below: number } {
+        const font = this.fig.font, text = { title: this._title, xlabel: this._xlabel, ylabel: this._ylabel }[kind];
+        if (!font || !text) return { above: 0, below: 0 };
+        const size = kind === 'title' ? this.fig.opts.titleFontSize : this.fig.opts.fontSize;
+        return labelOverhang(labelMesh(text, font, size, this.interpreterOf(kind)), size);
     }
 
     applyLayout(cell: Rect, ins: Insets): void {
@@ -683,31 +711,39 @@ export class Axes2D extends Axes {
         const { w, h } = this.cell;
         if (w <= 0 || h <= 0) return;
 
-        const o = fig.opts, style = o.style, fs = o.fontSize, titleFs = o.titleFontSize;
-        const [cr, cg, cb] = style.axisColor;
-        const [br, bg, bb] = style.borderColor;
         const L = this.plotL, R = this.plotR, T = this.plotT, B = this.plotB;
         const cx = (px: number) => px * 2 / w - 1;
         const cy = (py: number) => 1 - py * 2 / h;
+
+        const panelTris: number[] = [], lines: number[] = [], text: number[] = [];
+        const ovTris: number[] = [], ovLines: number[] = [], ovMarkers: number[] = [];
+        this.paintBase(new GpuPainter(font, w, h, fig.texScale, { tris: panelTris, lines, markers: ovMarkers, text }), font);
+        this.prepareArtists(gpu, w, h, cx(L), cx(R), cy(B), cy(T));
+        this.paintOverlay(new GpuPainter(font, w, h, fig.texScale, { tris: ovTris, lines: ovLines, markers: ovMarkers, text }), font);
+
+        this.panelTris.write(dev, panelTris, 5);
+        this.panelLines.write(dev, lines, 5);
+        this.overlayTris.write(dev, ovTris, 5);
+        this.overlayLines.write(dev, ovLines, 5);
+        this.overlayMarkers.write(dev, ovMarkers, 15);
+        this.textBuf.write(dev, text, 5);
+    }
+
+    /** Everything under the data (panel, grid, tick marks) and the texts around the plot area. */
+    private paintBase(p: Painter, font: Font): void {
+        const o = this.fig.opts, style = o.style, fs = o.fontSize, titleFs = o.titleFontSize;
+        const color = style.axisColor, border = style.borderColor;
+        const L = this.plotL, R = this.plotR, T = this.plotT, B = this.plotB;
         const vx0 = this.vx0, vx1 = this.vx1, vy0 = this.vy0, vy1 = this.vy1;
         const toX = (v: number) => L + (v - vx0) / (vx1 - vx0) * (R - L);
         const toY = (v: number) => B - (v - vy0) / (vy1 - vy0) * (B - T);
 
-        const rect = (out: number[], x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => {
-            const a = cx(x0), c = cx(x1), t = cy(y0), d = cy(y1);
-            out.push(a, t, r, g, b,  c, t, r, g, b,  c, d, r, g, b,  a, t, r, g, b,  c, d, r, g, b,  a, d, r, g, b);
-        };
-        const seg = (out: number[], x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) =>
-            out.push(cx(x0), cy(y0), r, g, b, cx(x1), cy(y1), r, g, b);
-
-        const panelTris: number[] = [], lines: number[] = [], text: number[] = [];
         const panel = this.panelFill();
-        if (panel) rect(panelTris, L, T, R, B, ...panel);
+        if (panel) p.rect(L, T, R, B, panel);
 
         if (this.gridVisible()) {
-            const [gr, gg, gb] = style.grid.color;
-            for (const t of this.xTicks) { const x = toX(t); seg(lines, x, T, x, B, gr, gg, gb); }
-            for (const t of this.yTicks) { const y = toY(t); seg(lines, L, y, R, y, gr, gg, gb); }
+            for (const t of this.xTicks) { const x = toX(t); p.line(x, T, x, B, style.grid.color); }
+            for (const t of this.yTicks) { const y = toY(t); p.line(L, y, R, y, style.grid.color); }
         }
 
         // Tick marks and labels
@@ -718,63 +754,88 @@ export class Axes2D extends Axes {
         let lastLabelEnd = -Infinity;
         this.xTicks.forEach((t, i) => {
             const x = toX(t);
-            seg(lines, x, B + tickOut, x, B - tickIn, br, bg, bb);
-            const m = textMesh(this.xTickLabels[i]!, font, fs);
-            const left = x - m.width / 2;
+            p.line(x, B + tickOut, x, B - tickIn, border);
+            const label = this.xTickLabels[i]!, width = textMesh(label, font, fs).width;
+            const left = x - width / 2;
             if (left < lastLabelEnd + 6) return;   // would overlap the previous label
-            lastLabelEnd = left + m.width;
-            pushText(text, m, left, B + fs * 0.75 + labelOffset, w, h, cr, cg, cb);
+            lastLabelEnd = left + width;
+            p.text({ text: label, size: fs }, left, B + fs * 0.75 + labelOffset, color);
         });
         this.yTicks.forEach((t, i) => {
             const y = toY(t);
-            seg(lines, L - tickOut, y, L + tickIn, y, br, bg, bb);
-            const m = textMesh(this.yTickLabels[i]!, font, fs);
-            pushText(text, m, L - m.width - labelOffset, y + fs * 0.35, w, h, cr, cg, cb);
+            p.line(L - tickOut, y, L + tickIn, y, border);
+            const label = this.yTickLabels[i]!;
+            p.text({ text: label, size: fs }, L - textMesh(label, font, fs).width - labelOffset, y + fs * 0.35, color);
         });
 
         const capH = fs * 0.75;
+        // The common factors: above the y axis, and under the right end of the x axis.
+        const xRow = this.xExponent ? this.exponentRow() : 0, yRow = this.yExponent ? this.exponentRow() : 0;
+        if (this.yExponent) p.text({ text: exponentLabel(this.yExponent), size: fs, interpreter: 'tex' }, L, T - 6, color);
+        if (this.xExponent) {
+            const text = exponentLabel(this.xExponent);
+            p.text({ text, size: fs, interpreter: 'tex' },
+                R - labelMesh(text, font, fs, 'tex').width, B + fs * 0.75 + labelOffset + xRow, color);
+        }
+        const width = (kind: 'title' | 'xlabel', text: string, size: number) => labelMesh(text, font, size, this.interpreterOf(kind)).width;
         if (this._title) {
-            const m = textMesh(this._title, font, titleFs);
-            pushText(text, m, (L + R) / 2 - m.width / 2, T - o.paddingTitleToPlot, w, h, cr, cg, cb);
+            const x = (L + R) / 2 - width('title', this._title, titleFs) / 2;
+            p.text({ text: this._title, size: titleFs, interpreter: this.interpreterOf('title') },
+                x, T - o.paddingTitleToPlot - this.overhang('title').below - yRow, color);
         }
         if (this._xlabel) {
-            const m = textMesh(this._xlabel, font, fs);
-            pushText(text, m, (L + R) / 2 - m.width / 2, B + capH + tickOut + 4 + o.paddingXLabelToPlot + capH, w, h, cr, cg, cb);
+            const x = (L + R) / 2 - width('xlabel', this._xlabel, fs) / 2;
+            p.text({ text: this._xlabel, size: fs, interpreter: this.interpreterOf('xlabel') },
+                x, B + capH + tickOut + 4 + o.paddingXLabelToPlot + capH + this.overhang('xlabel').above + xRow, color);
         }
         if (this._ylabel) {
-            const m = textMesh(this._ylabel, font, fs);
             const center = L - (tickOut + 4 + this.yTickMaxWidthPx + o.paddingYLabelToYTicks + capH / 2);
-            pushTextRotated(text, m, center + capH / 2, (T + B) / 2, w, h, cr, cg, cb);
+            p.textRotated({ text: this._ylabel, size: fs, interpreter: this.interpreterOf('ylabel') },
+                center + capH / 2 - this.overhang('ylabel').below, (T + B) / 2, color);
         }
+    }
 
-        this.prepareArtists(gpu, w, h, cx(L), cx(R), cy(B), cy(T));
-
-        const ovTris: number[] = [], ovLines: number[] = [], ovMarkers: number[] = [];
-        // Border is drawn after the series so data never covers it.
+    /** Drawn over the data: the frame, then what subclasses add and the legend. */
+    private paintOverlay(p: Painter, font: Font): void {
+        const style = this.fig.opts.style, border = style.borderColor;
+        const L = this.plotL, R = this.plotR, T = this.plotT, B = this.plotB;
         const hb = style.borderWidth / 2;
-        rect(ovTris, L - hb, T - hb, R + hb, T + hb, br, bg, bb);
-        rect(ovTris, L - hb, B - hb, R + hb, B + hb, br, bg, bb);
-        rect(ovTris, L - hb, T + hb, L + hb, B - hb, br, bg, bb);
-        rect(ovTris, R - hb, T + hb, R + hb, B - hb, br, bg, bb);
-        this.decorate(font, ovTris, text, rect);
-        if (this.legendOn) this.buildLegend(font, ovTris, ovLines, ovMarkers, text, rect, seg);
+        p.rect(L - hb, T - hb, R + hb, T + hb, border);
+        p.rect(L - hb, B - hb, R + hb, B + hb, border);
+        p.rect(L - hb, T + hb, L + hb, B - hb, border);
+        p.rect(R - hb, T + hb, R + hb, B - hb, border);
+        this.decorate(font, p);
+        if (this.legendOn) this.buildLegend(font, p);
+    }
 
-        this.panelTris.write(dev, panelTris, 5);
-        this.panelLines.write(dev, lines, 5);
-        this.overlayTris.write(dev, ovTris, 5);
-        this.overlayLines.write(dev, ovLines, 5);
-        this.overlayMarkers.write(dev, ovMarkers, 15);
-        this.textBuf.write(dev, text, 5);
+    override paintVector(out: VectorPainter): boolean {
+        const font = this.fig.font;
+        if (!font || this.cell.w <= 0 || this.cell.h <= 0) return true;
+        const L = this.plotL, R = this.plotR, T = this.plotT, B = this.plotB;
+        const map: PlotMap = {
+            toX: v => L + (v - this.vx0) / (this.vx1 - this.vx0) * (R - L),
+            toY: v => B - (v - this.vy0) / (this.vy1 - this.vy0) * (B - T),
+            left: L, top: T, right: R, bottom: B,
+        };
+        const phases = { fill: DrawPhase.Fill, stroke: DrawPhase.Stroke, marker: DrawPhase.Marker };
+        this.paintBase(out, font);
+        out.clip(L, T, R, B, () => {
+            for (let phase = 0; phase < DRAW_PHASES; phase++) {
+                for (const s of this._series) {
+                    if (s instanceof Line) paintLine(s, out, map, phase, phases);
+                    else if (phase === DrawPhase.Fill) s.paintVector(out, map.toX, map.toY);
+                }
+            }
+        });
+        this.paintOverlay(out, font);
+        return true;
     }
 
     /** Colour behind the data, or null when a subclass paints the background itself. */
     protected panelFill(): RGB | null { return this.fig.opts.style.background.panelColor; }
 
     /** Extra overlay geometry of a subclass, in cell px like the legend. */
-    protected decorate(
-        _font: Font, _tris: number[], _text: number[],
-        _rect: (out: number[], x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void,
-    ): void {}
+    protected decorate(_font: Font, _p: Painter): void {}
 
     /** Drawn under the series, already scissored to the plot area. */
     protected encodeBackground(_pass: GPURenderPassEncoder, _gpu: GpuContext): void {}
@@ -808,62 +869,62 @@ export class Axes2D extends Axes {
         for (const series of this._series) series.prepare(view);
     }
 
-    private buildLegend(
-        font: Font,
-        tris: number[], lines: number[], markers: number[], text: number[],
-        rect: (out: number[], x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => void,
-        seg: (out: number[], x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number) => number,
-    ): void {
+    private buildLegend(font: Font, p: Painter): void {
         const entries = this._series
             .map((line, i) => ({ line, label: line.displayName || `data${i + 1}` }))
             .filter(e => e.line.visible);
         if (entries.length === 0) return;
 
         const o = this.fig.opts, style = o.style, fs = o.fontSize;
-        const { w, h } = this.cell;
-        const [ar, ag, ab] = style.axisColor;
-        const [pr, pg, pb] = style.background.panelColor;
+        const axisColor = style.axisColor, panel = style.background.panelColor;
+        const [pr, pg, pb] = panel;
         const pad = 8, sampleW = 30, gap = 8, rowH = Math.round(fs * 1.5), margin = 8;
 
-        const meshes = entries.map(e => textMesh(e.label, font, fs));
+        const interpreter = this.interpreterOf('legend');
+        const meshes = entries.map(e => labelMesh(e.label, font, fs, interpreter));
+        // Rows with tall formulas grow by what sticks out of an ordinary line.
+        const over = meshes.map(m => labelOverhang(m, fs));
+        const heights = over.map(x => rowH + x.above + x.below);
         const boxW = pad * 2 + sampleW + gap + Math.max(...meshes.map(m => m.width));
-        const boxH = pad * 2 + rowH * entries.length;
+        const boxH = pad * 2 + heights.reduce((a, b) => a + b, 0);
         const east = this.legendLocation.endsWith('east'), north = this.legendLocation.startsWith('north');
         const bx = east ? this.plotR - margin - boxW : this.plotL + margin;
         const by = north ? this.plotT + margin : this.plotB - margin - boxH;
 
-        rect(tris, bx, by, bx + boxW, by + boxH, pr, pg, pb);
-        seg(lines, bx, by, bx + boxW, by, ar, ag, ab);
-        seg(lines, bx + boxW, by, bx + boxW, by + boxH, ar, ag, ab);
-        seg(lines, bx + boxW, by + boxH, bx, by + boxH, ar, ag, ab);
-        seg(lines, bx, by + boxH, bx, by, ar, ag, ab);
+        p.rect(bx, by, bx + boxW, by + boxH, panel);
+        p.line(bx, by, bx + boxW, by, axisColor);
+        p.line(bx + boxW, by, bx + boxW, by + boxH, axisColor);
+        p.line(bx + boxW, by + boxH, bx, by + boxH, axisColor);
+        p.line(bx, by + boxH, bx, by, axisColor);
 
+        let rowTop = by + pad;
         entries.forEach(({ line }, i) => {
-            const cyPx = by + pad + rowH * (i + 0.5);
+            const cyPx = rowTop + over[i]!.above + rowH / 2;
+            rowTop += heights[i]!;
             const sx0 = bx + pad;
             const a = line.color[3] ?? 1;
             // The flat pipeline has no blending: pre-mix translucent colours with the panel colour.
             const mix = (c: number, bg: number) => c * a + bg * (1 - a);
-            const lr = mix(line.color[0], pr), lg = mix(line.color[1], pg), lb = mix(line.color[2], pb);
+            const sample: RGB = [mix(line.color[0], pr), mix(line.color[1], pg), mix(line.color[2], pb)];
             const half = Math.max(0.5, line.lineWidth / 2);
 
             if (line.lineStyle !== 'none') {
                 const pattern = DASH_PATTERNS[line.lineStyle] ?? [];
                 if (pattern.length === 0) {
-                    rect(tris, sx0, cyPx - half, sx0 + sampleW, cyPx + half, lr, lg, lb);
+                    p.rect(sx0, cyPx - half, sx0 + sampleW, cyPx + half, sample);
                 } else {
                     let pos = 0, k = 0;
                     while (pos < sampleW) {
                         const len = pattern[k % pattern.length]!;
-                        if (k % 2 === 0) rect(tris, sx0 + pos, cyPx - half, sx0 + Math.min(pos + len, sampleW), cyPx + half, lr, lg, lb);
+                        if (k % 2 === 0) p.rect(sx0 + pos, cyPx - half, sx0 + Math.min(pos + len, sampleW), cyPx + half, sample);
                         pos += len; k++;
                     }
                 }
             }
             if (line.marker && line.marker.shape !== 'none') {
-                pushMarkerQuad(markers, sx0 + sampleW / 2, cyPx, w, h, this.fig.texScale, resolveMarker(line.marker, line.color));
+                p.marker(sx0 + sampleW / 2, cyPx, resolveMarker(line.marker, line.color));
             }
-            pushText(text, meshes[i]!, sx0 + sampleW + gap, cyPx + fs * 0.35, w, h, ar, ag, ab);
+            p.text({ text: entries[i]!.label, size: fs, interpreter }, sx0 + sampleW + gap, cyPx + fs * 0.35, axisColor);
         });
     }
 

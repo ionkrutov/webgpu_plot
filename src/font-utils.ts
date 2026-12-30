@@ -2,6 +2,14 @@
 import * as opentype from "opentype.js";
 import earcut from "earcut";
 
+/** A path command in px, y down (the subset opentype.js produces). */
+export type PathCmd =
+    | { type: 'M'; x: number; y: number }
+    | { type: 'L'; x: number; y: number }
+    | { type: 'Q'; x1: number; y1: number; x: number; y: number }
+    | { type: 'C'; x1: number; y1: number; x2: number; y2: number; x: number; y: number }
+    | { type: 'Z' };
+
 
 // ---------------------------------------------------------------------------
 // Converts an opentype.js Path into line-list vertex data (clip space).
@@ -280,17 +288,17 @@ function glyphFor(font: opentype.Font, ch: string): opentype.Glyph {
     return font.charToGlyph(parts && font.charToGlyphIndex(ch) === 0 ? parts[0] : ch);
 }
 
-/** Triangles of a character; adds the comma the font lacks on the letter itself. */
-function charTriangles(font: opentype.Font, ch: string, fontSize: number): number[] {
+/** Outlines of a character in px; adds the comma the font lacks on the letter itself. */
+function charPaths(font: opentype.Font, ch: string, fontSize: number): PathCmd[][] {
     const glyph = glyphFor(font, ch);
-    const tris = glyphToTriangles(glyph.getPath(0, 0, fontSize));
+    const own = glyph.getPath(0, 0, fontSize).commands as PathCmd[];
     const parts = COMMA_BELOW[ch];
-    if (!parts || font.charToGlyphIndex(ch) !== 0 || font.charToGlyphIndex(parts[1]) === 0) return tris;
+    if (!parts || font.charToGlyphIndex(ch) !== 0 || font.charToGlyphIndex(parts[1]) === 0) return [own];
 
     // The comma is the contour of the donor that lies entirely below the baseline (y points down).
-    const comma: opentype.PathCommand[] = [];
-    let contour: opentype.PathCommand[] = [];
-    for (const cmd of font.charToGlyph(parts[1]).getPath(0, 0, fontSize).commands) {
+    const comma: PathCmd[] = [];
+    let contour: PathCmd[] = [];
+    for (const cmd of font.charToGlyph(parts[1]).getPath(0, 0, fontSize).commands as PathCmd[]) {
         contour.push(cmd);
         if (cmd.type !== 'Z') continue;
         if (contour.every(c => c.type === 'Z' || c.y > 0)) comma.push(...contour);
@@ -298,8 +306,36 @@ function charTriangles(font: opentype.Font, ch: string, fontSize: number): numbe
     }
     const shift = ((glyph.advanceWidth ?? 0) - (font.charToGlyph(parts[2]).advanceWidth ?? 0))
         * fontSize / font.unitsPerEm / 2;
-    const extra = glyphToTriangles({ commands: comma } as opentype.Path);
-    return tris.concat(extra.map((v, i) => (i % 2 ? v : v + shift)));
+    return [own, offsetPath(comma, shift, 0)];
+}
+
+function charTriangles(font: opentype.Font, ch: string, fontSize: number): number[] {
+    return charPaths(font, ch, fontSize).flatMap(commands => glyphToTriangles({ commands } as unknown as opentype.Path));
+}
+
+export function offsetPath(path: readonly PathCmd[], dx: number, dy: number): PathCmd[] {
+    return path.map((c): PathCmd =>
+        c.type === 'Z' ? c
+      : c.type === 'Q' ? { type: 'Q', x1: c.x1 + dx, y1: c.y1 + dy, x: c.x + dx, y: c.y + dy }
+      : c.type === 'C' ? { type: 'C', x1: c.x1 + dx, y1: c.y1 + dy, x2: c.x2 + dx, y2: c.y2 + dy, x: c.x + dx, y: c.y + dy }
+      : c.type === 'M' ? { type: 'M', x: c.x + dx, y: c.y + dy }
+      : { type: 'L', x: c.x + dx, y: c.y + dy });
+}
+
+/** Glyph outlines of a string, placed exactly like textMesh() places its triangles. */
+export function textShapes(text: string, font: opentype.Font, fontSize: number): PathCmd[][] {
+    const scale = fontSize / font.unitsPerEm;
+    const out: PathCmd[][] = [];
+    let pen = 0;
+    let prev: opentype.Glyph | null = null;
+    for (const ch of text) {
+        const glyph = glyphFor(font, ch);
+        if (prev) pen += font.getKerningValue(prev, glyph) * scale;
+        prev = glyph;
+        for (const path of charPaths(font, ch, fontSize)) if (path.length) out.push(offsetPath(path, pen, 0));
+        pen += (glyph.advanceWidth ?? 0) * scale;
+    }
+    return out;
 }
 
 export function textWidthPx(text: string, font: opentype.Font, fontSize: number): number {

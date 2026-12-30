@@ -6,8 +6,9 @@
  *   subplot(2, 1, 1); plot(t, y, "r--"); title("signal"); legend("raw");
  *   subplot(2, 1, 2); plot(t, y2); hold("on"); plot(t, y3, "k");
  */
+import type { LegendOptions, TextOptions } from "./axes.js";
 import { Axes } from "./axes.js";
-import type { HoldState, LegendLocation } from "./axes.js";
+import type { HoldState } from "./axes.js";
 import { Axes3D } from "./axes3d.js";
 import type { Contour3D, Line3D, Scatter3D, Surface3D } from "./artists3d.js";
 import type { Contour2D } from "./contour2d.js";
@@ -73,19 +74,19 @@ export function subplot(a: number, b?: number, p?: number | readonly number[]): 
 
 export function tiledlayout(rows: number, cols: number): Figure { return gcf().tiledlayout(rows, cols); }
 export function nexttile(p?: number | readonly number[]): Axes { return gcf().nexttile(p); }
-export function sgtitle(text: string): Figure { return gcf().sgtitle(text); }
+export function sgtitle(text: string, options?: TextOptions): Figure { return gcf().sgtitle(text, options); }
 
 /** Plots into the current axes; see Axes2D.plot() for the accepted arguments. */
 export function plot(...args: unknown[]): Line[] { return gcf().gca2d().plot(...args); }
 export function scatter(x: AxisData, y: AxisData, ...rest: unknown[]): Line[] { return gcf().gca2d().scatter(x, y, ...rest); }
 
 export function hold(state?: HoldState): Axes { return gca().hold(state); }
-export function title(text: string): Axes { return gca().title(text); }
-export function xlabel(text: string): Axes { return gca().xlabel(text); }
-export function ylabel(text: string): Axes { return gca().ylabel(text); }
+export function title(text: string, options?: TextOptions): Axes { return gca().title(text, options); }
+export function xlabel(text: string, options?: TextOptions): Axes { return gca().xlabel(text, options); }
+export function ylabel(text: string, options?: TextOptions): Axes { return gca().ylabel(text, options); }
 export function grid(state?: HoldState): Axes { return gca().grid(state); }
 export function axis(mode: 'equal' | 'auto' | 'tight'): Axes { return gca().axis(mode); }
-export function legend(...args: Array<string | false | { location?: LegendLocation }>): Axes { return gca().legend(...args); }
+export function legend(...args: Array<string | false | LegendOptions>): Axes { return gca().legend(...args); }
 
 export function xlim(): [number, number];
 export function xlim(range: readonly [number | Date, number | Date] | 'auto'): Axes;
@@ -160,7 +161,7 @@ function axes3(fn: string): Axes3D {
     return a;
 }
 
-export function zlabel(text: string): Axes3D { return axes3('zlabel').zlabel(text); }
+export function zlabel(text: string, options?: TextOptions): Axes3D { return axes3('zlabel').zlabel(text, options); }
 
 export function zlim(): [number, number];
 export function zlim(range: readonly [number | Date, number | Date] | 'auto'): Axes3D;

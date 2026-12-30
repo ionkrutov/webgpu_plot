@@ -7,7 +7,11 @@ import { Axes2D } from "./axes2d.js";
 import { DEPTH_FORMAT } from "./gpu-3d.js";
 import { GeoAxes } from "./geoaxes.js";
 import { STENCIL_FORMAT } from "./map-gpu.js";
-import { pushText, textMesh } from "./font-utils.js";
+import { pushText } from "./font-utils.js";
+import { labelMesh, labelOverhang } from "./labels.js";
+import type { Interpreter } from "./labels.js";
+import type { TextOptions } from "./axes.js";
+import type { PdfPainter } from "./vector-export.js";
 import { MSAA_SAMPLES } from "./gpu-context.js";
 import type { GpuContext } from "./gpu-context.js";
 import { GrowBuffer } from "./gpu-utils.js";
@@ -32,6 +36,7 @@ export abstract class FigureCore implements FigureHost {
     protected active: Axes | null = null;
     protected tile: { rows: number; cols: number; next: number } | null = null;
     protected suptitle = '';
+    private suptitleInterpreter: Interpreter | undefined;
 
     private readonly suptitleBuf = new GrowBuffer('suptitle');
     private target: { tex: GPUTexture; msaa: GPUTexture; depth: GPUTexture | null; stencil: GPUTexture | null; bind: GPUBindGroup; w: number; h: number } | null = null;
@@ -146,7 +151,9 @@ export abstract class FigureCore implements FigureHost {
     }
 
     /** Title above all axes. */
-    sgtitle(text: string): this { this.suptitle = text; this.requestRender(); return this; }
+    sgtitle(text: string, options?: TextOptions): this {
+        this.suptitle = text; this.suptitleInterpreter = options?.interpreter; this.requestRender(); return this;
+    }
 
     /** Synchronises pan/zoom of several axes ('x', 'y' or 'xy'). */
     linkaxes(axes: readonly Axes[], dim: 'x' | 'y' | 'xy' = 'xy'): this { Axes.link(axes, dim); return this; }
@@ -154,9 +161,9 @@ export abstract class FigureCore implements FigureHost {
     // Shortcuts that act on the current axes
     plot(...args: unknown[]): Line[]            { return this.gca2d().plot(...args); }
     hold(state?: Parameters<Axes['hold']>[0]): this { this.gca().hold(state); return this; }
-    title(text: string): this                   { this.gca().title(text); return this; }
-    xlabel(text: string): this                  { this.gca().xlabel(text); return this; }
-    ylabel(text: string): this                  { this.gca().ylabel(text); return this; }
+    title(text: string, options?: TextOptions): this { this.gca().title(text, options); return this; }
+    xlabel(text: string, options?: TextOptions): this { this.gca().xlabel(text, options); return this; }
+    ylabel(text: string, options?: TextOptions): this { this.gca().ylabel(text, options); return this; }
     legend(...a: Parameters<Axes['legend']>): this { this.gca().legend(...a); return this; }
     grid(state?: Parameters<Axes['grid']>[0]): this { this.gca().grid(state); return this; }
     axis(mode: Parameters<Axes['axis']>[0]): this   { this.gca().axis(mode); return this; }
@@ -205,7 +212,9 @@ export abstract class FigureCore implements FigureHost {
 
         // Layout: measure every axes, then align panels on the grid
         const [cr, cg, cb] = style.axisColor;
-        const topMargin = this.suptitle ? o.titleFontSize * 0.75 + 16 : 0;
+        const heading = this.suptitleLabel();
+        const over = heading ? labelOverhang(heading, o.titleFontSize) : { above: 0, below: 0 };
+        const topMargin = heading ? o.titleFontSize * 0.75 + 16 + over.above + over.below : 0;
         for (const a of this._axes) a.updateTicks();
         const placed = solveLayout(
             { x: 0, y: topMargin, w: cw, h: Math.max(0, ch - topMargin) },
@@ -215,9 +224,8 @@ export abstract class FigureCore implements FigureHost {
         for (const a of this._axes) a.prepare();
 
         const suptitle: number[] = [];
-        if (this.suptitle) {
-            const m = textMesh(this.suptitle, font, o.titleFontSize);
-            pushText(suptitle, m, (cw - m.width) / 2, 8 + o.titleFontSize * 0.75, cw, ch, cr, cg, cb);
+        if (heading) {
+            pushText(suptitle, heading, (cw - heading.width) / 2, 8 + o.titleFontSize * 0.75 + over.above, cw, ch, cr, cg, cb);
         }
         this.suptitleBuf.write(dev, suptitle, 5);
 
@@ -293,6 +301,32 @@ export abstract class FigureCore implements FigureHost {
         dev.queue.submit([enc.finish()]);
     }
 
+
+    private suptitleLabel() {
+        if (!this.suptitle || !this.font) return null;
+        return labelMesh(this.suptitle, this.font, this.opts.titleFontSize, this.suptitleInterpreter ?? this.opts.interpreter);
+    }
+
+    /**
+     * Paints the laid out figure (render it first) as vectors on a page of `cw`×`ch` CSS px.
+     * Returns the axes that can only be exported as pictures.
+     */
+    protected paintVector(out: PdfPainter, cw: number, ch: number, picture: (ax: Axes) => void): void {
+        const { style, titleFontSize: size } = this.opts;
+        out.rect(0, 0, cw, ch, style.background.figureColor);
+        for (const a of this._axes) {
+            out.x = a.cell.x; out.y = a.cell.y;
+            if (!a.paintVector(out)) picture(a);
+        }
+        out.x = 0; out.y = 0;
+        const heading = this.suptitleLabel();
+        if (heading) {
+            out.text(
+                { text: this.suptitle, size, interpreter: this.suptitleInterpreter ?? this.opts.interpreter },
+                (cw - heading.width) / 2, 8 + size * 0.75 + labelOverhang(heading, size).above, style.axisColor,
+            );
+        }
+    }
 
     private ensureTarget(gpu: GpuContext, w: number, h: number) {
         if (this.target && this.target.w === w && this.target.h === h) return this.target;

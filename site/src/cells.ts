@@ -19,12 +19,14 @@ export function cellEnd(code: string, line: number): number {
     return lines.length;
 }
 
-const IMPORT = /^[ \t]*import\s+(type\s+)?([^;'"]*?)\s*from\s*["']webgpu-plot["'][ \t]*;?/gm;
+const IMPORT = /^[ \t]*import\s+(type\s+)?([^;'"]*?)\s*from\s*["']webgpu-plot(\/latex)?["'][ \t]*;?/gm;
 
 export interface Prepared {
     code: string;
     /** True when the code imports from "webgpu-plot" itself, so the runner must not inject globals. */
     usesImport: boolean;
+    /** True when the code imports from "webgpu-plot/latex": the runner then loads MathJax. */
+    usesLatex: boolean;
 }
 
 /**
@@ -43,18 +45,21 @@ export function prepare(source: string, endLine?: number): Prepared {
     }).join('\n');
 
     let usesImport = false;
-    const code = withCells.replace(IMPORT, (match, type: string | undefined, clause: string) => {
-        usesImport = true;
+    let usesLatex = false;
+    const code = withCells.replace(IMPORT, (match, type: string | undefined, clause: string, latex: string | undefined) => {
+        if (latex) usesLatex ||= !type;
+        else usesImport = true;
+        const global = latex ? 'WebGPUPlotLatex' : 'WebGPUPlot';
         const breaks = '\n'.repeat(match.split('\n').length - 1);
         if (type) return breaks;
         const c = clause.trim();
         if (c.startsWith('*')) {
             const name = /^\*\s+as\s+([\w$]+)$/.exec(c)?.[1];
             if (!name) throw new Error(`Unsupported import: ${match.trim()}`);
-            return `const ${name} = WebGPUPlot;${breaks}`;
+            return `const ${name} = ${global};${breaks}`;
         }
-        if (c.startsWith('{')) return `const ${c.replace(/\bas\b/g, ':')} = WebGPUPlot;${breaks}`;
+        if (c.startsWith('{')) return `const ${c.replace(/\bas\b/g, ':')} = ${global};${breaks}`;
         throw new Error('Only named imports from "webgpu-plot" are supported: import { plot } from "webgpu-plot"');
     });
-    return { code, usesImport };
+    return { code, usesImport, usesLatex };
 }
