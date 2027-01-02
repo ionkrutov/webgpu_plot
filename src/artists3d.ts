@@ -1,4 +1,5 @@
 /// <reference types="@webgpu/types" />
+import { SHAPE_IDS } from "./marker.js";
 import { Artist, DrawPhase } from "./artist.js";
 import { ContourMarch } from "./contour-gpu.js";
 import type { GpuContext } from "./gpu-context.js";
@@ -62,6 +63,8 @@ export interface Style3D {
     frontEdges?: boolean;
     /** A closed body: where it is cut open, the inside is drawn hatched. */
     solid?: boolean;
+    /** A cut face: hatched from whichever side it is seen. */
+    hatched?: boolean;
 }
 
 function storage(dev: GPUDevice, label: string, bytes: number, data?: Float32Array<ArrayBuffer>): GPUBuffer {
@@ -156,7 +159,7 @@ export abstract class Artist3D extends Artist<ViewState3D> {
         const [dash, gapPx] = st.dash ?? [0, 0];
         f.set([st.halfWidth ?? 0, dash, gapPx, st.markerSize ?? 0], 20);
         u.set([st.rows ?? up.points.length / 4, st.cols ?? 0, st.topology ?? 0, st.stroke === 'mapped' ? 1 : 0], 24);
-        u.set([st.faceMode ?? 0, st.shape === 'square' ? 1 : st.shape === 'diamond' ? 2 : 0, st.sizePerPoint ? 1 : 0, (st.frontEdges ? 1 : 0) | (st.solid ? 2 : 0)], 28);
+        u.set([st.faceMode ?? 0, SHAPE_IDS[st.shape ?? 'o'] ?? 0, st.sizePerPoint ? 1 : 0, (st.frontEdges ? 1 : 0) | (st.solid ? 2 : 0) | (st.hatched ? 4 : 0)], 28);
         this.item ??= dev.createBuffer({ label: '3d item', size: ITEM_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
         dev.queue.writeBuffer(this.item, 0, f);
 

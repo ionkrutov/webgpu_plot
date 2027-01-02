@@ -10,6 +10,9 @@ import type { LegendOptions, TextOptions } from "./axes.js";
 import { Axes } from "./axes.js";
 import type { HoldState } from "./axes.js";
 import { Axes3D } from "./axes3d.js";
+import { Axes2D } from "./axes2d.js";
+import type { Rects2D } from "./rects.js";
+import type { Heatmap } from "./heatmap.js";
 import type { Contour3D, Line3D, Scatter3D, Surface3D } from "./artists3d.js";
 import type { Contour2D } from "./contour2d.js";
 import type { Box3D, Vec3, Waveguide3D } from "./box3d.js";
@@ -80,6 +83,15 @@ export function sgtitle(text: string, options?: TextOptions): Figure { return gc
 /** Plots into the current axes; see Axes2D.plot() for the accepted arguments. */
 export function plot(...args: unknown[]): Line[] { return gcf().gca2d().plot(...args); }
 export function scatter(x: AxisData, y: AxisData, ...rest: unknown[]): Line[] { return gcf().gca2d().scatter(x, y, ...rest); }
+
+/** hist(data [, nbins | centers]): a histogram; see Axes2D.hist. */
+export function hist(...args: unknown[]): { counts: number[]; centers: number[]; bars: Rects2D } { return gcf().gca2d().hist(...args); }
+/** heatmap(cdata) or heatmap(xvalues, yvalues, cdata); see Axes2D.heatmap. */
+export function heatmap(...args: unknown[]): Heatmap { return gcf().gca2d().heatmap(...args); }
+/** hist3(X [, nbins]) or hist3(x, y [, nbins]): a bivariate histogram; see Axes3D.hist3. */
+export function hist3(...args: unknown[]): { N: number[][]; centers: [number[], number[]]; bars: Surface3D } { return gca3().hist3(...args); }
+/** The same as hist3. */
+export const hist3d = hist3;
 
 export function hold(state?: HoldState): Axes { return gca().hold(state); }
 export function title(text: string, options?: TextOptions): Axes { return gca().title(text, options); }
@@ -177,6 +189,12 @@ export function camproj(mode: 'orthographic' | 'perspective'): Axes3D { return a
 /** contour(Z [, levels]), contour(X, Y, Z [, levels] [, { Colormap, Color, LineWidth }]): 2-D contour lines. */
 export function contour(...args: unknown[]): Contour2D { return gcf().gca2d().contour(...args); }
 
+/** The current axes for colour settings: 3-D axes, or 2-D axes holding a heatmap. */
+function colored(fn: string): Axes3D | Axes2D {
+    const a = gca();
+    return a instanceof Axes2D ? a : axes3(fn);
+}
+
 function axes3(fn: string): Axes3D {
     const a = gca();
     if (!(a instanceof Axes3D)) throw new Error(`${fn}: the current axes is 2-D; create 3-D axes with plot3, surf or mesh first`);
@@ -201,13 +219,13 @@ export function view(az?: number, el?: number): [number, number] | Axes3D {
 }
 
 /** colormap(name) — see COLORMAP_NAMES, append '_r' to reverse — or a list of [r, g, b] colours. */
-export function colormap(spec: ColormapName | readonly RGB[]): Axes3D { return axes3('colormap').colormap(spec) as Axes3D; }
+export function colormap(spec: ColormapName | readonly RGB[]): Axes3D | Axes2D { return colored('colormap').colormap(spec) as Axes3D | Axes2D; }
 
 /** caxis([lo, hi]) sets the colour limits, caxis('auto') uses the data range. */
-export function caxis(range: readonly [number, number] | 'auto'): Axes3D { return axes3('caxis').caxis(range) as Axes3D; }
+export function caxis(range: readonly [number, number] | 'auto'): Axes3D | Axes2D { return colored('caxis').caxis(range) as Axes3D | Axes2D; }
 
 /** Shows or hides the colour bar of the current 3-D axes. */
-export function colorbar(state?: HoldState): Axes3D { return axes3('colorbar').colorbar(state); }
+export function colorbar(state?: HoldState): Axes3D | Axes2D { return colored('colorbar').colorbar(state); }
 
 /** shading('flat' | 'faceted' | 'interp') for the surfaces of the current axes. */
 export function shading(mode: 'flat' | 'faceted' | 'interp'): Axes3D { return axes3('shading').shading(mode); }

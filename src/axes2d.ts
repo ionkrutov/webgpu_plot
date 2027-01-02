@@ -10,11 +10,15 @@ import type { ViewState } from "./artist.js";
 import { Line } from "./line.js";
 import type { LineInit } from "./line.js";
 import { Contour2D } from "./contour2d.js";
+import { Rects2D } from "./rects.js";
+import type { Rect2D } from "./rects.js";
+import { Heatmap } from "./heatmap.js";
+import { barSpan, barWidth, colorOrNone, parseHeatmapArgs, parseHistArgs } from "./hist-args.js";
 import { parseContourArgs } from "./args3d.js";
 import type { ColormapName } from "./colormap.js";
 import { parsePlotArgs } from "./plot-args.js";
 import type { LineProps, SeriesSpec } from "./plot-args.js";
-import { COLOR_ORDER, parseColor, parseFormat } from "./format.js";
+import { COLOR_ORDER, isFormatString, parseColor, parseFormat } from "./format.js";
 import { MarkerStyle } from "./styles.js";
 import type { AxisData, RGB, RGBA } from "./styles.js";
 import { textMesh } from "./font-utils.js";
@@ -33,7 +37,7 @@ import { resolveMarker } from "./marker.js";
 
 type AxisKind = 'number' | 'date' | 'category';
 /** Plotted content of 2-D axes, kept in creation order. */
-type Series = Line | Contour2D;
+type Series = Line | Contour2D | Rects2D;
 interface AxisState { kind: AxisKind | null; labels: string[]; index: Map<string, number> }
 const newAxisState = (): AxisState => ({ kind: null, labels: [], index: new Map() });
 
@@ -209,11 +213,96 @@ export class Axes2D extends Axes {
         return contour;
     }
 
-    /** Markers-only plot: scatter(x, y), scatter(x, y, 'r') or scatter(x, y, 'r', { MarkerSize: 6 }). */
+    /**
+     * Markers-only plot: scatter(x, y [, area] [, 'r' | 'r^' | [r, g, b]] [, 'filled'] [, { MarkerSize: 6 }]).
+     * `area` is MATLAB's size in points², one value for all markers.
+     */
     scatter(x: AxisData, y: AxisData, ...rest: unknown[]): Line[] {
-        const [spec, ...more] = rest;
-        const fmt = typeof spec !== 'string' ? 'o' : parseFormat(spec).marker ? spec : spec + 'o';
-        return this.plot(x, y, fmt, ...(typeof spec === 'string' ? more : rest));
+        let fmt = 'o';
+        const props: Record<string, unknown> = {};
+        const args = [...rest];
+        if (typeof args[0] === 'number') props['MarkerSize'] = Math.sqrt(args.shift() as number);
+        for (let i = 0; i < args.length; i++) {
+            const a = args[i];
+            if (Array.isArray(a)) props['Color'] = a;
+            else if (typeof a === 'string' && a.toLowerCase() === 'filled') props['MarkerFaceColor'] = 'auto';
+            else if (typeof a === 'string' && isFormatString(a)) fmt = parseFormat(a).marker ? a : a + 'o';
+            else if (typeof a === 'string') props[a] = args[++i];
+            else if (typeof a === 'object' && a !== null) Object.assign(props, a);
+            else throw new Error('scatter: unexpected argument');
+        }
+        return this.plot(x, y, fmt, props);
+    }
+
+    /**
+     * hist(data [, nbins | centers] [, { FaceColor, EdgeColor, LineWidth, BarWidth }]) — a histogram with
+     * 10 bins by default, as in MATLAB. Returns the counts, the bin centres and the bars.
+     */
+    hist(...args: unknown[]): { counts: number[]; centers: number[]; bars: Rects2D } {
+        const { bins, counts, props } = parseHistArgs(args);
+        const width = barWidth('hist', props);
+        const replace = !this.holdOn;
+        if (replace) this.cla();
+        toNumbers(this.xAxis, [0], 'x');
+        toNumbers(this.yAxis, [0], 'y');
+        const next = [...COLOR_ORDER[this.colorIndex % COLOR_ORDER.length]!] as RGBA;
+        const face = props.has('facecolor') ? colorOrNone(props.get('facecolor')) ?? [0, 0, 0, 0] as RGBA : (this.colorIndex++, next);
+        const edge = props.has('edgecolor') ? colorOrNone(props.get('edgecolor')) : [0, 0, 0] as RGBA;
+        const rects: Rect2D[] = counts.map((n, i) => {
+            const bin = [bins.edges[i]!, bins.edges[i + 1]!] as const;
+            const [x0, x1] = barSpan(...bin, width);
+            return { x0, x1, y0: 0, y1: n, color: face, bin };
+        });
+        const bars = new Rects2D(this, rects, face, edge, Number(props.get('linewidth') ?? 1));
+        this._series.push(bars);
+        this.limitsDirty = true;
+        this.fig.requestRender();
+        return { counts, centers: bins.centers, bars };
+    }
+
+    /**
+     * heatmap(cdata) or heatmap(xvalues, yvalues, cdata), with 'Colormap', 'ColorLimits',
+     * 'ColorbarVisible', 'CellLabelColor' ('none' hides the values), 'Title', 'XLabel', 'YLabel'.
+     * It replaces the content of the axes.
+     */
+    heatmap(...args: unknown[]): Heatmap {
+        const { data, props, colormap } = parseHeatmapArgs(args);
+        const map = new Heatmap(this, data, colormap);
+        const limits = props.get('colorlimits');
+        if (limits) map.setLimits(limits as [number, number]);
+        const shown = props.get('colorbarvisible');
+        map.colorbarVisible = shown !== false && shown !== 'off';
+        map.cellLabels = props.get('celllabelcolor') !== 'none';
+        this.cla();
+        for (const [st, labels] of [[this.xAxis, data.xLabels], [this.yAxis, [...data.yLabels].reverse()]] as const) {
+            st.kind = 'category';
+            st.labels = labels;
+        }
+        this._series.push(map);
+        if (props.has('title')) this.title(String(props.get('title')));
+        if (props.has('xlabel')) this.xlabel(String(props.get('xlabel')));
+        if (props.has('ylabel')) this.ylabel(String(props.get('ylabel')));
+        this.limitsDirty = true;
+        this.fig.requestRender();
+        return map;
+    }
+
+    private get heatmapSeries(): Heatmap | null { return this._series.find((s): s is Heatmap => s instanceof Heatmap) ?? null; }
+
+    private requireHeatmap(fn: string): Heatmap {
+        const map = this.heatmapSeries;
+        if (!map) throw new Error(`${fn}: the 2-D axes have no heatmap`);
+        return map;
+    }
+
+    /** Colour map, colour limits and colour bar of the heatmap on these axes. */
+    colormap(spec: ColormapName | readonly RGB[]): this { this.requireHeatmap('colormap').setColormap(spec); return this; }
+    caxis(range: readonly [number, number] | 'auto'): this { this.requireHeatmap('caxis').setLimits(range); return this; }
+    colorbar(state?: HoldState): this {
+        const map = this.requireHeatmap('colorbar');
+        map.colorbarVisible = state === undefined ? !map.colorbarVisible : state === true || state === 'on';
+        this.fig.requestRender();
+        return this;
     }
 
     hold(state?: HoldState): this {
@@ -237,6 +326,8 @@ export class Axes2D extends Axes {
     private dropGpu(series: readonly Series[]): void {
         for (const s of series) s.releaseGpu();
     }
+
+    override get legendShown(): boolean { return this.legendOn; }
 
     grid(state?: HoldState): this {
         this.gridOverride = state === undefined ? !this.gridVisible() : state === true || state === 'on';
@@ -372,6 +463,8 @@ export class Axes2D extends Axes {
         if (p.marker instanceof MarkerStyle) marker = p.marker;
         else if (p.marker && p.marker !== 'none') { marker = new MarkerStyle(); marker.shape = p.marker; }
         if (marker) {
+            // As in MATLAB, LineWidth also sets the width of the marker edge.
+            if (p.lineWidth !== undefined && !(p.marker instanceof MarkerStyle)) marker.edgeWidth = p.lineWidth;
             if (p.markerSize !== undefined) marker.size = p.markerSize;
             if (p.markerFaceColor !== undefined) {
                 marker.faceColor = p.markerFaceColor === 'none' ? null
@@ -565,6 +658,7 @@ export class Axes2D extends Axes {
         let best = 30 * 30, bestSeries = -1, bestPt = -1;
         let onContour: { x: number; y: number; level: number } | null = null;
         this._series.forEach((line, li) => {
+            if (line instanceof Rects2D) return;
             if (line instanceof Contour2D) {
                 const hit = line.nearest(mouseX, this.vy0 + (r.y + r.h - my) / sy, sx, sy, Math.sqrt(best));
                 if (hit) { best = hit.d2; bestSeries = li; onContour = hit; }
@@ -586,7 +680,15 @@ export class Axes2D extends Axes {
                 for (let i = 0; i < n; i += step) test(i);
             }
         });
-        if (bestSeries < 0) return null;
+        if (bestSeries < 0) {
+            // Bars and cells answer for the whole area they cover.
+            for (const s of this._series) {
+                if (!(s instanceof Rects2D)) continue;
+                const hit = s.hit(mouseX, this.vy0 + (r.y + r.h - my) / sy);
+                if (hit) return { x: toX(hit.x), y: toY(Math.min(Math.max(hit.y, this.vy0), this.vy1)), text: hit.text };
+            }
+            return null;
+        }
 
         const series = this._series[bestSeries]!;
         const hit = onContour as { x: number; y: number; level: number } | null;
@@ -601,7 +703,7 @@ export class Axes2D extends Axes {
     // Layout & ticks (called by Figure before drawing)
     // =====================================================================
 
-    private gridVisible(): boolean { return this.gridOverride ?? this.fig.opts.style.grid.show; }
+    private gridVisible(): boolean { return this.gridOverride ?? (!this.heatmapSeries && this.fig.opts.style.grid.show); }
     private aspectMode(): 'auto' | 'equal' { return this.aspect ?? this.fig.opts.style.aspectRatio; }
 
     updateTicks(): void {
@@ -660,7 +762,7 @@ export class Axes2D extends Axes {
         const title = this.overhang('title'), x = this.overhang('xlabel'), y = this.overhang('ylabel');
         return {
             l: o.paddingLeft + (this._ylabel ? capH + o.paddingYLabelToYTicks : 0) + y.above + y.below + this.yTickMaxWidthPx + out + 4,
-            r: o.paddingRight,
+            r: o.paddingRight + (this.heatmapSeries?.colorbarVisible ? 76 : 0),
             t: o.paddingTop + (this._title ? titleCapH + o.paddingTitleToPlot : 0) + title.above + title.below
                 + (this.yExponent ? this.exponentRow() : 0),
             b: o.paddingBottom + (this._xlabel ? capH + o.paddingXLabelToPlot : 0) + x.above + x.below + capH + out + 4
@@ -804,6 +906,7 @@ export class Axes2D extends Axes {
         p.rect(L - hb, B - hb, R + hb, B + hb, border);
         p.rect(L - hb, T + hb, L + hb, B - hb, border);
         p.rect(R - hb, T + hb, R + hb, B - hb, border);
+        this.paintHeatmap(font, p);
         this.decorate(font, p);
         if (this.legendOn) this.buildLegend(font, p);
     }
@@ -867,6 +970,44 @@ export class Axes2D extends Axes {
             texScale: this.fig.texScale,
         };
         for (const series of this._series) series.prepare(view);
+    }
+
+    /** The values in the cells and the colour bar of a heatmap. */
+    private paintHeatmap(font: Font, p: Painter): void {
+        const map = this.heatmapSeries;
+        if (!map || !map.visible) return;
+        const style = this.fig.opts.style, fs = this.fig.opts.fontSize;
+        const L = this.plotL, R = this.plotR, T = this.plotT, B = this.plotB;
+        const sx = (R - L) / (this.vx1 - this.vx0), sy = (B - T) / (this.vy1 - this.vy0);
+        const { values } = map.data;
+        if (map.cellLabels && sy > fs && values.length * values[0]!.length <= 4000) {
+            values.forEach((row, i) => row.forEach((v, j) => {
+                const x = L + (j - this.vx0) * sx, y = B - (values.length - 1 - i - this.vy0) * sy;
+                if (x < L || x > R || y < T || y > B) return;
+                const text = Number.isFinite(v) ? String(parseFloat(v.toPrecision(3))) : 'NaN';
+                const width = textMesh(text, font, fs).width;
+                if (width > sx - 4) return;
+                const [r, g, b] = Number.isFinite(v) ? map.colorOf(v) : [0, 0, 0];
+                const ink: RGB = 0.299 * r! + 0.587 * g! + 0.114 * b! > 0.55 ? [0, 0, 0] : [1, 1, 1];
+                p.text({ text, size: fs }, x - width / 2, y + fs * 0.35, ink);
+            }));
+        }
+        if (!map.colorbarVisible) return;
+        const x0 = R + 14, x1 = x0 + 14, [lo, hi] = map.limits;
+        const toY = (v: number) => B - (v - lo) / (hi - lo) * (B - T);
+        const n = 64;
+        for (let i = 0; i < n; i++) {
+            const a = lo + (hi - lo) * i / n, b = lo + (hi - lo) * (i + 1) / n;
+            p.rect(x0, toY(b), x1, toY(a) + 0.5, map.colorOf((a + b) / 2));
+        }
+        const step = getTickStep(lo, hi);
+        for (const v of ticksFromStep(lo, hi, step)) {
+            if (v < lo || v > hi) continue;
+            p.line(x1, toY(v), x1 + 4, toY(v), style.borderColor);
+            p.text({ text: String(parseFloat(v.toPrecision(6))), size: fs }, x1 + 8, toY(v) + fs * 0.35, style.axisColor);
+        }
+        p.line(x0, T, x1, T, style.borderColor); p.line(x0, B, x1, B, style.borderColor);
+        p.line(x0, T, x0, B, style.borderColor); p.line(x1, T, x1, B, style.borderColor);
     }
 
     private buildLegend(font: Font, p: Painter): void {
@@ -973,6 +1114,14 @@ export class Axes2D extends Axes {
 
             this.encodeBackground(pass, gpu);
             for (let phase = 0; phase < DRAW_PHASES; phase++) {
+                // Markers of points on the border are drawn whole, as in MATLAB.
+                if (phase === DrawPhase.Marker) {
+                    const m = Math.max(0, ...this.lines.map(l => l.marker ? l.marker.size / 2 + l.marker.edgeWidth : 0)) * s;
+                    const x0 = Math.max(cellScissor[0], dx0 - Math.ceil(m)), y0 = Math.max(cellScissor[1], dy0 - Math.ceil(m));
+                    pass.setScissorRect(x0, y0,
+                        Math.min(cellScissor[0] + cellScissor[2], dx1 + Math.ceil(m)) - x0,
+                        Math.min(cellScissor[1] + cellScissor[3], dy1 + Math.ceil(m)) - y0);
+                }
                 for (const series of this._series) series.encodeDraw(pass, gpu, phase);
             }
             pass.setScissorRect(...cellScissor);

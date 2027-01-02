@@ -14,7 +14,8 @@ import { PdfPainter } from "./vector-export.js";
 import { onLabelsChanged } from "./labels.js";
 import type { FigureOptions, ResolvedOptions } from "./styles.js";
 
-type Mode = 'pan' | 'zoomRegion' | 'inspect';
+/** What dragging and hovering over 2-D axes do. */
+export type InteractionMode = 'pan' | 'zoomRegion' | 'inspect';
 export type ExportFormat = 'png' | 'jpeg' | 'pdf';
 
 const ICONS = {
@@ -63,7 +64,7 @@ export class Figure extends FigureCore {
     private unsubLost: (() => void) | null = null;
     private readonly unsubLabels: () => void;
 
-    private mode: Mode = 'pan';
+    private mode: InteractionMode = 'pan';
     private panDrag: { ax: Axes; snap: ReturnType<Axes['getView']>; x: number; y: number; pan: boolean; dolly: boolean; lastY: number } | null = null;
     private zoomDrag: { ax: Axes; x: number; y: number } | null = null;
 
@@ -206,11 +207,12 @@ export class Figure extends FigureCore {
             adapters.forEach((a, i) => {
                 const o = document.createElement('option');
                 o.value = String(i); o.textContent = a.label;
+                o.selected = a.powerPreference === this.opts.adapter?.powerPreference;
                 this.gpuSelect!.appendChild(o);
             });
             this.gpuSelect.disabled = adapters.length <= 1;
         }
-        await this.useAdapter(adapters[0]!);
+        await this.useAdapter(this.opts.adapter ?? adapters[0]!);
     }
 
     private async useAdapter(option: AdapterOption): Promise<void> {
@@ -273,7 +275,10 @@ export class Figure extends FigureCore {
     // Pointer interaction
     // =====================================================================
 
-    private setMode(mode: Mode): void {
+    get interactionMode(): InteractionMode { return this.mode; }
+
+    /** Switches between panning, zooming a region and inspecting values, as the toolbar does. */
+    setMode(mode: InteractionMode): void {
         this.mode = mode;
         this.btnZoomRegion?.classList.toggle('wgp-active', mode === 'zoomRegion');
         this.btnInspect?.classList.toggle('wgp-active', mode === 'inspect');

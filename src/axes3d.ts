@@ -5,8 +5,10 @@ import { DRAW_PHASES } from "./artist.js";
 import { Contour3D, extendRange, Line3D, Scatter3D, Surface3D } from "./artists3d.js";
 import type { Artist3D, ArtistOwner, EdgeColor, FaceColor, Range, ViewState3D } from "./artists3d.js";
 import { parseContourArgs, parseGridArgs, parsePlot3Args, parseScatter3Args } from "./args3d.js";
-import { Box3D, boxProps, rectGeometry, ringGeometry, Solid3D, styleBox, vec3, waveguideGeometry } from "./box3d.js";
+import { Box3D, boxProps, Cap3D, rectGeometry, ringGeometry, Solid3D, styleBox, vec3, waveguideGeometry } from "./box3d.js";
 import type { Vec3, Waveguide3D } from "./box3d.js";
+import { bars3d } from "./bars3d.js";
+import { barWidth, parseHist3Args } from "./hist-args.js";
 import { buildLut, lookup, LUT_SIZE } from "./colormap.js";
 import type { ColormapName } from "./colormap.js";
 import { COLOR_ORDER, parseColor } from "./format.js";
@@ -23,7 +25,7 @@ import { getTickStep, niceTicks, axisExponent, exponentLabel, formatScaledTick }
 const FIT_RADIUS = 1.75;
 /** Half the depth range of the orthographic projection; leaves room for panning. */
 const DEPTH_RADIUS = 20;
-/** Distance (box units) from the camera to the point it looks at, at magnification 1. */
+/** Distance (box units) from the camera to the centre of the plot box. */
 const CAMERA_DISTANCE = 6;
 /** Far plane distance behind the looked-at point. */
 const FAR_MARGIN = 40;
@@ -65,6 +67,9 @@ const toLimit = (v: number | Date) => v instanceof Date ? v.getTime() : v;
  */
 export class Axes3D extends Axes implements ArtistOwner {
     private artists: Artist3D[] = [];
+    /** Cut faces of the bodies, rebuilt when the limits or the facing planes change. */
+    private caps = new Map<Solid3D, Cap3D>();
+    private capsKey: string | null = null;
     private holdOn3 = false;
     private colorIdx3 = 0;
     private zlabelText = '';
@@ -72,9 +77,9 @@ export class Axes3D extends Axes implements ArtistOwner {
 
     // camera
     private az = DEFAULT_AZ; private el = DEFAULT_EL; private zoom3 = 1;
-    /** The point the camera looks at and orbits, in box units. */
-    private target: V3 = [0, 0, 0];
-    private grabbedTarget: V3 = [0, 0, 0];
+    /** How far the structures' data window was panned or zoomed off centre, in data units. */
+    private shift: V3 = [0, 0, 0];
+    private grabbedShift: V3 = [0, 0, 0];
     /** Screen offset in px of a panned plot; only without the free camera. */
     private panX = 0; private panY = 0;
     private panMode: boolean | null = null;
@@ -152,6 +157,7 @@ export class Axes3D extends Axes implements ArtistOwner {
         this.dropArtists();
         this.colorIdx3 = 0;
         this.limManual = [null, null, null];
+        this.shift = [0, 0, 0];
         this.equal = false;
     }
 
@@ -213,6 +219,24 @@ export class Axes3D extends Axes implements ArtistOwner {
         return this.add(s);
     }
 
+    /**
+     * hist3(X [, nbins]) or hist3(x, y [, nbins]): a bivariate histogram as 3-D bars; see
+     * parseHist3Args. Returns the counts N[i][j] (x bin i, y bin j), the bin centres and the bars.
+     */
+    hist3(...args: unknown[]): { N: number[][]; centers: [number[], number[]]; bars: Surface3D } {
+        const { bx, by, counts, props } = parseHist3Args(args);
+        this.beginPlot();
+        const bars = bars3d(bx.edges, by.edges, counts, barWidth('hist3', props));
+        const auto = String(props.get('cdatamode') ?? '').toLowerCase() === 'auto';
+        const face = props.get('facecolor');
+        if (face !== undefined) bars.faceColor = face === 'none' || face === 'flat' || face === 'interp' ? face : parseColor(face as string).slice(0, 3) as [number, number, number];
+        else bars.faceColor = auto ? 'flat' : [0.3, 0.6, 0.85];
+        const edge = props.get('edgecolor');
+        if (edge !== undefined) bars.edgeColor = edge === 'none' ? 'none' : parseColor(edge as string).slice(0, 3) as [number, number, number];
+        this.add(bars);
+        return { N: counts, centers: [bx.centers, by.centers], bars };
+    }
+
     /** contour3(Z [, levels]) contour3(X, Y, Z [, levels]) — levels is a count or a list; lines are coloured by level. */
     contour3(...args: unknown[]): Contour3D {
         const { grid: g, levels } = parseContourArgs(args);
@@ -266,16 +290,15 @@ export class Axes3D extends Axes implements ArtistOwner {
     }
 
     /**
-     * With structures on the axes the mouse moves a camera: unlimited orbit, middle-drag, zoom
-     * towards the pointer (also Ctrl-drag) and the number keys. Data limits stay as they are.
+     * With structures on the axes the camera is free: unlimited orbit, middle-drag, Ctrl-drag and
+     * the number keys, and zoom and pan follow the pointer. The plot box stays in place; zoom
+     * and pan move the data limits.
      */
     get freeCamera(): boolean { return this.artists.some(a => a instanceof Solid3D); }
 
-    /** How much the camera is moved closer; without the free camera zooming changes the limits. */
-    private magnification(): number { return this.freeCamera ? this.zoom3 : 1; }
-
     /** Screen position of the looked-at point. */
     private screenCentre(): [number, number] {
+        if (this.freeCamera) { const f = this.fit(); return [f.cx, f.cy]; }
         return [(this.pL + this.pR) / 2 + this.panX, (this.pT + this.pB) / 2 + this.panY];
     }
 
@@ -299,6 +322,7 @@ export class Axes3D extends Axes implements ArtistOwner {
         this.dropArtists();
         this.colorIdx3 = 0;
         this.limManual = [null, null, null]; this.cLimManual = null;
+        this.shift = [0, 0, 0];
         this.equal = false;
         this._artistChanged();
         return this;
@@ -317,6 +341,7 @@ export class Axes3D extends Axes implements ArtistOwner {
 
     private limits(k: number, range?: readonly [number | Date, number | Date] | 'auto'): [number, number] | this {
         if (range === undefined) { this.ensureRanges(); return [...this.rng[k]!]; }
+        this.shift = [0, 0, 0];
         if (range === 'auto') this.limManual[k] = null;
         else {
             const a = toLimit(range[0]), b = toLimit(range[1]);
@@ -339,6 +364,7 @@ export class Axes3D extends Axes implements ArtistOwner {
 
     /** 'tight' fits the limits to the data; 'equal' draws all axes to the same scale; 'auto' restores both. */
     override axis(mode: 'equal' | 'auto' | 'tight'): this {
+        this.shift = [0, 0, 0];
         if (mode === 'tight') {
             const e = this.dataExtent();
             this.limManual = e.map(([lo, hi]) => Number.isFinite(lo) ? [lo, hi > lo ? hi : lo + 1] as [number, number] : null);
@@ -434,14 +460,14 @@ export class Axes3D extends Axes implements ArtistOwner {
     }
 
     override resetView(): void {
-        this.az = DEFAULT_AZ; this.el = DEFAULT_EL; this.zoom3 = 1; this.target = [0, 0, 0];
+        this.az = DEFAULT_AZ; this.el = DEFAULT_EL; this.zoom3 = 1; this.shift = [0, 0, 0];
         this.panX = 0; this.panY = 0;
         this.limDirty = true;
         this.host.requestRender();
     }
 
     override getView(): ViewSnapshot {
-        this.grabbedTarget = this.target;
+        this.grabbedShift = this.shift;
         return { x0: this.az, x1: this.el, y0: this.panX, y1: this.panY };
     }
     override setView(): void { /* 3-D axes are controlled with view() */ }
@@ -460,9 +486,7 @@ export class Axes3D extends Axes implements ArtistOwner {
             if (pan) { this.panX = snap.y0 + dxPx; this.panY = snap.y1 + dyPx; }
             else { this.az = snap.x0 - dxPx * 0.5; this.el = Math.max(-90, Math.min(90, snap.x1 + dyPx * 0.5)); }
         } else if (pan) {
-            const { r, u } = this.basis();
-            const s = this.pxPerUnit() * this.zoom3;
-            this.target = this.grabbedTarget.map((t, k) => t - dxPx / s * r[k]! + dyPx / s * u[k]!) as unknown as V3;
+            this.moveWindow(this.grabbedShift, dxPx, dyPx);
         } else {
             // Upside down, a horizontal drag turns the other way to follow the pointer.
             const flip = Math.cos(snap.x1 * Math.PI / 180) < -1e-9 ? -1 : 1;
@@ -475,20 +499,73 @@ export class Axes3D extends Axes implements ArtistOwner {
     override panFrom(snap: ViewSnapshot, dxPx: number, dyPx: number): void { this.dragFrom(snap, dxPx, dyPx, false); }
     /** For 3-D axes: the position inside the cell, which zoomAround() takes. */
     override pxToData(px: number, py: number): { x: number; y: number } { return { x: px - this.cell.x, y: py - this.cell.y }; }
-    /** Moves the camera towards (factor < 1) or away from what is under the pointer. */
+    /** Zooms in (factor < 1) or out. With the free camera, what is under the pointer stays there. */
     override zoomAround(x: number, y: number, factor: number): void {
         if (!this.freeCamera) { this.zoomCentered(factor); return; }
-        const { r, u } = this.basis();
-        const s = this.pxPerUnit() * this.zoom3;
-        const dx = (x - (this.pL + this.pR) / 2) / s, dy = (y - (this.pT + this.pB) / 2) / s;
+        this.ensureRanges();
+        const [cx, cy] = this.screenCentre();
+        const hit = this.pick(x - cx, y - cy);
         const before = this.zoom3;
         this.zoomCentered(factor);
+        if (!hit) return;
+        // Scaling the limits about a data point leaves that point where it is on the screen.
         const k = 1 - before / this.zoom3;
-        this.target = this.target.map((t, i) => t + k * (dx * r[i]! - dy * u[i]!)) as unknown as V3;
+        this.shift = this.shift.map((v, i) => v + k * (hit[i]! - (this.rng[i]![0] + this.rng[i]![1]) / 2)) as unknown as V3;
     }
+
+    /** Data coordinates of the visible surface point at a screen offset from the centre, if any. */
+    private pick(dxPx: number, dyPx: number): V3 | null {
+        const { r, u, c } = this.basis();
+        const { persp, dist } = this.lens();
+        const ppu = this.pxPerUnit();
+        // The ray through the pointer, in box units.
+        const q = [0, 1, 2].map(i => (dxPx * r[i]! - dyPx * u[i]!) / ppu) as unknown as V3;
+        const from = [0, 1, 2].map(i => persp ? c[i]! * dist : q[i]! + c[i]! * dist) as unknown as V3;
+        const dir = [0, 1, 2].map(i => persp ? q[i]! - c[i]! * dist : -c[i]!) as unknown as V3;
+        const mid = this.rng.map(([lo, hi]) => (lo + hi) / 2);
+        const unit = this.rng.map(([lo, hi], i) => (hi - lo) / 2 / this.shape[i]! || 1);
+        const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+        let nearest = Infinity;
+        for (const s of this.artists) {
+            if (!(s instanceof Surface3D) || !s.visible) continue;
+            const corner = (n: number): V3 => [(s.x[n]! - mid[0]!) / unit[0]!, (s.y[n]! - mid[1]!) / unit[1]!, (s.z[n]! - mid[2]!) / unit[2]!];
+            for (let i = 0; i + 1 < s.rows; i++) for (let j = 0; j + 1 < s.cols; j++) {
+                const n = i * s.cols + j;
+                const p00 = corner(n), p01 = corner(n + 1), p10 = corner(n + s.cols), p11 = corner(n + s.cols + 1);
+                for (const [a, b, d] of [[p00, p01, p11], [p00, p11, p10]] as const) {
+                    // Möller–Trumbore; gaps in the data are NaN and fail every test below.
+                    const e1 = sub(b, a), e2 = sub(d, a), h = cross(dir, e2), det = dot(e1, h);
+                    if (!(Math.abs(det) > 1e-12)) continue;
+                    const o = sub(from, a), v = dot(o, h) / det, g = cross(o, e1), w = dot(dir, g) / det;
+                    const t = dot(e2, g) / det;
+                    if (!(v >= 0 && w >= 0 && v + w <= 1 && t > 0 && t < nearest)) continue;
+                    // Parts outside the box are clipped away, so they cannot be pointed at.
+                    if ([0, 1, 2].every(k => Math.abs(from[k]! + t * dir[k]!) <= this.shape[k]! + 1e-6)) nearest = t;
+                }
+            }
+        }
+        if (nearest === Infinity) return null;
+        return [0, 1, 2].map(k => mid[k]! + (from[k]! + nearest * dir[k]!) * unit[k]!) as unknown as V3;
+    }
+
+    /** Moves the data window so that the plot follows a drag of (dx, dy) px from the offset `from`. */
+    private moveWindow(from: V3, dxPx: number, dyPx: number): void {
+        this.ensureRanges();
+        const { r, u, c } = this.basis();
+        const ppu = this.pxPerUnit();
+        const d = [0, 1, 2].map(i => -(dxPx * r[i]! - dyPx * u[i]!) / ppu) as unknown as V3;
+        // Seen from above or below, stay at the same height so that flat structures remain in view.
+        const flat = Math.abs(c[2]) > 0.35 ? d[2] / c[2] : 0;
+        this.shift = from.map((v, i) => v + (d[i]! - flat * c[i]!) * (this.rng[i]![1] - this.rng[i]![0]) / 2 / (this.shape[i]! || 1)) as unknown as V3;
+        this.limDirty = true;
+        this.host.requestRender();
+    }
+
     override zoomCentered(factor: number): void {
-        const [lo, hi] = this.freeCamera ? [0.1, 200] as const : [0.5, 1000] as const;
-        this.zoom3 = Math.min(hi, Math.max(lo, this.zoom3 / factor));
+        this.zoom3 = Math.min(1000, Math.max(0.5, this.zoom3 / factor));
         this.limDirty = true;
         this.host.requestRender();
     }
@@ -515,12 +592,12 @@ export class Axes3D extends Axes implements ArtistOwner {
     private ensureRanges(): void {
         if (!this.limDirty) return;
         this.limDirty = false;
+        this.capsKey = null;
         const ext = this.dataExtent();
         for (let k = 0; k < 3; k++) {
             const full = this.limManual[k] ?? defaultRange(ext[k]![0], ext[k]![1]);
-            // Without the free camera zoom shrinks the visible data range around its centre.
-            const zoom = this.freeCamera ? 1 : this.zoom3;
-            const mid = (full[0] + full[1]) / 2, half = (full[1] - full[0]) / 2 / zoom;
+            // Zoom shrinks the visible data range around its centre; the box and ticks stay in view.
+            const mid = (full[0] + full[1]) / 2 + this.shift[k]!, half = (full[1] - full[0]) / 2 / this.zoom3;
             this.rng[k] = [mid - half, mid + half];
             const t = inclusiveTicks(this.rng[k]![0], this.rng[k]![1]);
             this.tickVals[k] = t.values;
@@ -571,26 +648,48 @@ export class Axes3D extends Axes implements ArtistOwner {
         return { r: [ca, sa, 0], u: [-se * sa, se * ca, ce], c: [sa * ce, -ca * ce, se] };
     }
 
+    /**
+     * Scale and centre at which the box, as seen now, is as large as the cell allows with room
+     * left for the tick labels. Zoom and pan keep the box's shape, so they do not move it.
+     */
+    private fit(): { ppu: number; cx: number; cy: number } {
+        const { r, u, c } = this.basis();
+        const { persp, dist } = this.lens();
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (let i = 0; i < 8; i++) {
+            const q = this.shape.map((h, k) => i & (1 << k) ? h : -h) as unknown as V3;
+            const dot = (a: V3) => q[0] * a[0] + q[1] * a[1] + q[2] * a[2];
+            const near = persp ? dist / (dist - dot(c)) : 1;
+            const x = dot(r) * near, y = -dot(u) * near;
+            x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+        }
+        const fs = this.host.opts.fontSize;
+        const left = this.pL + 4 * fs, right = this.pR - 2 * fs, top = this.pT + fs, bottom = this.pB - 2 * fs;
+        const ppu = Math.max(1, Math.min((right - left) / (x1 - x0), (bottom - top) / (y1 - y0)));
+        return { ppu, cx: (left + right - ppu * (x0 + x1)) / 2, cy: (top + bottom - ppu * (y0 + y1)) / 2 };
+    }
+
     private pxPerUnit(): number {
+        if (this.freeCamera) return this.fit().ppu;
         return Math.max(1, Math.min(this.pR - this.pL, this.pB - this.pT)) / (2 * FIT_RADIUS);
     }
 
     /** Perspective camera: distance to the target and the near clipping distance. */
     private lens(): { persp: boolean; dist: number; near: number } {
         const persp = this.projection() === 'perspective';
-        const dist = CAMERA_DISTANCE / this.magnification();
-        return { persp, dist, near: Math.min(0.05, dist * 0.1) };
+        const dist = CAMERA_DISTANCE;
+        return { persp, dist, near: 0.05 };
     }
 
     /** Screen position of a point of the unit cube and its distance from the camera. */
     private camera(): (p: V3) => { x: number; y: number; w: number } {
         const { r, u, c } = this.basis();
         const { persp, dist, near } = this.lens();
-        const scale = this.pxPerUnit() * this.magnification();
+        const scale = this.pxPerUnit();
         const [cx, cy] = this.screenCentre();
-        const [sx, sy, sz] = this.shape, t = this.target;
+        const [sx, sy, sz] = this.shape;
         return p => {
-            const q: V3 = [p[0] * sx - t[0], p[1] * sy - t[1], p[2] * sz - t[2]];
+            const q: V3 = [p[0] * sx, p[1] * sy, p[2] * sz];
             const dot = (a: V3) => q[0] * a[0] + q[1] * a[1] + q[2] * a[2];
             const w = persp ? dist - dot(c) : Infinity;
             const s = persp ? scale * dist / Math.max(w, near) : scale;
@@ -607,8 +706,30 @@ export class Axes3D extends Axes implements ArtistOwner {
     // Per-frame preparation
     // =====================================================================
 
+    /** Where a limit cuts a body open it gets a face in that plane, so that it looks filled. */
+    private updateCaps(): void {
+        const { c } = this.basis();
+        const { persp, dist } = this.lens();
+        const planes: { axis: number; value: number; side: number }[] = [];
+        for (let axis = 0; axis < 3; axis++) for (const side of [-1, 1]) {
+            const facing = persp ? side * c[axis]! * dist > this.shape[axis]! : side * c[axis]! > 0;
+            if (facing) planes.push({ axis, value: this.rng[axis]![side < 0 ? 0 : 1], side });
+        }
+        const key = planes.map(p => `${p.axis}:${p.side}`).join();
+        if (key === this.capsKey) return;
+        this.capsKey = key;
+        for (const cap of this.caps.values()) cap.releaseGpu();
+        this.caps.clear();
+        for (const a of this.artists) {
+            if (!(a instanceof Solid3D) || !a.visible || a.opacity <= 0) continue;
+            const cap = Cap3D.of(a, planes);
+            if (cap) this.caps.set(a, cap);
+        }
+    }
+
     override releaseGpu(): void {
         for (const a of this.artists) a.releaseGpu();
+        for (const cap of this.caps.values()) cap.releaseGpu();
         for (const b of [this.decoBack, this.decoGrid, this.decoEdges, this.decoFront]) b.destroy();
         this.ubuf?.destroy(); this.lutBuf?.destroy();
         this.ubuf = null; this.lutBuf = null; this.uploadedLut = null; this.gpuOwner = null;
@@ -647,6 +768,8 @@ export class Axes3D extends Axes implements ArtistOwner {
             panel: this.host.opts.style.background.panelColor,
         };
         for (const a of this.artists) a.prepare(view);
+        this.updateCaps();
+        for (const cap of this.caps.values()) cap.prepare(view);
 
         this.writeUniforms(dev, w, h);
         this.buildDecoration(dev, font, w, h);
@@ -655,20 +778,19 @@ export class Axes3D extends Axes implements ArtistOwner {
     private writeUniforms(dev: GPUDevice, w: number, h: number): void {
         const { r, u, c } = this.basis();
         const { persp, dist, near } = this.lens();
-        const scale = this.pxPerUnit() * this.magnification(), t = this.target;
-        const dot = (a: V3) => t[0] * a[0] + t[1] * a[1] + t[2] * a[2];
+        const scale = this.pxPerUnit();
         const [cx, cy] = this.screenCentre();
         const tx = 2 * cx / w - 1, ty = 1 - 2 * cy / h;
         const kx = 2 * scale * (persp ? dist : 1) / w, ky = 2 * scale * (persp ? dist : 1) / h;
         // Clip w is the distance in front of the camera (1 for the orthographic projection).
-        const rw = persp ? [-c[0], -c[1], -c[2], dist + dot(c)] : [0, 0, 0, 1];
+        const rw = persp ? [-c[0], -c[1], -c[2], dist] : [0, 0, 0, 1];
         const far = dist + FAR_MARGIN, a = far / (far - near);
         const kz = -1 / (2 * DEPTH_RADIUS);
         const rows = [
-            [kx * r[0] + tx * rw[0]!, kx * r[1] + tx * rw[1]!, kx * r[2] + tx * rw[2]!, -kx * dot(r) + tx * rw[3]!],
-            [ky * u[0] + ty * rw[0]!, ky * u[1] + ty * rw[1]!, ky * u[2] + ty * rw[2]!, -ky * dot(u) + ty * rw[3]!],
+            [kx * r[0] + tx * rw[0]!, kx * r[1] + tx * rw[1]!, kx * r[2] + tx * rw[2]!, tx * rw[3]!],
+            [ky * u[0] + ty * rw[0]!, ky * u[1] + ty * rw[1]!, ky * u[2] + ty * rw[2]!, ty * rw[3]!],
             persp ? [a * rw[0]!, a * rw[1]!, a * rw[2]!, a * (rw[3]! - near)]
-                : [kz * c[0], kz * c[1], kz * c[2], 0.5 - kz * dot(c)],
+                : [kz * c[0], kz * c[1], kz * c[2], 0.5],
             rw,
         ];
         const f = new Float32Array(48);
@@ -677,7 +799,7 @@ export class Axes3D extends Axes implements ArtistOwner {
         f.set([0.012 / (2 * DEPTH_RADIUS), scale, 0, 0, w, h, 0, 0], 28);
         f.set(this.shape.map(s => s + 0.0005), 36);
         f.set([persp ? 1 : 0, near, a, 0.012], 40);
-        f.set([t[0] + c[0] * dist, t[1] + c[1] * dist, t[2] + c[2] * dist, 0], 44);
+        f.set([c[0] * dist, c[1] * dist, c[2] * dist, 0], 44);
         dev.queue.writeBuffer(this.ubuf!, 0, f);
     }
 
@@ -706,14 +828,10 @@ export class Axes3D extends Axes implements ArtistOwner {
         const ticksN = [0, 1, 2].map(k => this.tickVals[k]!.map(v => norm(k, v)));
         const at = (k: number, t: number, a: number, b: number): V3 => k === 0 ? [t, a, b] : k === 1 ? [a, t, b] : [a, b, t];
 
-        // Inside the box, or nearly, the walls and labels around it cannot be drawn.
-        const camera = this.camera();
-        const outsideBox = [0, 1, 2, 3, 4, 5, 6, 7].every(i => camera([i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1]).w > 0.5);
-
         // Back walls: the faces whose outward normal points away from the camera.
         const wall = [0, 1, 2].map(k => c[k]! >= 0 ? -1 : 1);
         const [pr, pg, pb] = style.background.panelColor;
-        for (let k = 0; k < 3 && outsideBox; k++) {
+        for (let k = 0; k < 3; k++) {
             const p = (a: number, b: number): [number, number] => {
                 const v: number[] = [0, 0, 0]; v[k] = wall[k]!;
                 const o1 = (k + 1) % 3, o2 = (k + 2) % 3; v[o1] = a; v[o2] = b;
@@ -722,7 +840,7 @@ export class Axes3D extends Axes implements ArtistOwner {
             tri(back, p(-1, -1), p(1, -1), p(1, 1), [pr, pg, pb]);
             tri(back, p(-1, -1), p(1, 1), p(-1, 1), [pr, pg, pb]);
         }
-        if (this.gridOn3 && outsideBox) {
+        if (this.gridOn3) {
             const [gr, gg, gb] = style.grid.color;
             for (let k = 0; k < 3; k++) {
                 const o1 = (k + 1) % 3, o2 = (k + 2) % 3;
@@ -738,7 +856,7 @@ export class Axes3D extends Axes implements ArtistOwner {
         // Box edges
         const border: V3 = [br, bg, bb];
         const bw = Math.max(1, style.borderWidth);
-        for (let i = 0; i < 8 && outsideBox; i++) for (let bit = 1; bit < 8; bit <<= 1) {
+        for (let i = 0; i < 8; i++) for (let bit = 1; bit < 8; bit <<= 1) {
             if (i & bit) continue;
             const corner = (n: number): V3 => [n & 1 ? 1 : -1, n & 2 ? 1 : -1, n & 4 ? 1 : -1];
             thick(edges, proj(corner(i)), proj(corner(i | bit)), bw, border);
@@ -786,7 +904,7 @@ export class Axes3D extends Axes implements ArtistOwner {
                     end[1] + ny * d + uy * (capH + 8) + capH / 2, w, h, tr, tg, tb);
             }
         };
-        for (const k of outsideBox ? [0, 1] : []) {
+        for (const k of [0, 1]) {
             let best: [number, number] = [-1, -1], bestY = -Infinity;
             for (const a of [-1, 1]) for (const b of [-1, 1]) {
                 const y = (proj(at(k, -1, a, b))[1] + proj(at(k, 1, a, b))[1]) / 2;
@@ -799,7 +917,7 @@ export class Axes3D extends Axes implements ArtistOwner {
             const x = proj([a, b, 0])[0];
             if (x < zX) { zX = x; zBest = [a, b]; }
         }
-        if (outsideBox) drawAxis(2, zBest[0], zBest[1]);
+        drawAxis(2, zBest[0], zBest[1]);
 
         if (this.titleText) {
             const m = labelMesh(this.titleText, font, o.titleFontSize, this.interpreterOf('title'));
@@ -904,6 +1022,7 @@ export class Axes3D extends Axes implements ArtistOwner {
         this.clipToPlot(pass, texW, texH);
         for (let phase = 0; phase < DRAW_PHASES; phase++) {
             for (const a of this.artists) a.encodeDraw(pass, gpu, phase);
+            for (const cap of this.caps.values()) cap.encodeDraw(pass, gpu, phase);
         }
         // Translucent bodies last, farthest first.
         const { c } = this.basis();
@@ -912,7 +1031,10 @@ export class Axes3D extends Axes implements ArtistOwner {
             return sum + c[k]! * (v - (lo + hi) / 2) / ((hi - lo) / 2 || 1) * this.shape[k]!;
         }, 0);
         const boxes = this.artists.filter((a): a is Solid3D => a instanceof Solid3D && a.opacity < 1);
-        for (const b of boxes.sort((a, b) => depth(a) - depth(b))) b.encodeBlend(pass, gpu);
+        for (const b of boxes.sort((a, b) => depth(a) - depth(b))) {
+            b.encodeBlend(pass, gpu);
+            this.caps.get(b)?.encodeBlend(pass, gpu);
+        }
     }
 }
 

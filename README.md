@@ -4,7 +4,7 @@ WebGPU-accelerated 2D and 3D plotting for the browser with a MATLAB-like API.
 Everything is computed and rendered on the user's GPU; there is no server component (only maps download tiles from a tile server).
 
 - 2D: `plot`, `scatter`, `hold`, `subplot`, `legend`, `xlim`/`ylim`, linked axes, 200k+ points with NaN gaps
-- 3D: `plot3`, `scatter3`, `surf`, `mesh`, `contour3`, `contour`, `addrect` / `parallelepiped` / `addwaveguide` / `addring` (FDTD-style structures), colormaps, `colorbar`, orbit camera
+- 3D: `plot3`, `scatter3`, `surf`, `mesh`, `contour3`, `contour`, `hist`, `hist3`, `heatmap`, `addrect` / `parallelepiped` / `addwaveguide` / `addring` (FDTD-style structures), colormaps, `colorbar`, orbit camera
 - Maps: `geoplot`, `geoscatter` on vector maps with configurable colours
 - Interactive: pan, zoom, rectangle zoom, value inspector, PNG/JPEG/PDF export
 - Anti-aliased vector text, no DOM or canvas 2D for drawing
@@ -90,6 +90,12 @@ As in MATLAB, when the axis limits reach 1e4 or stay below 1e-2, a common "×10�
 ## PDF export
 
 `saveas("pdf")`, the toolbar button and `figure.toPdf()` write a one-page PDF of the figure's size. 2-D axes are vectors: lines are thinned to what is visible on paper (peaks and gaps are kept), and text is drawn as glyph outlines, so it cannot be selected or searched. 3-D axes and maps are embedded as lossless pictures.
+
+### Own controls and choice of GPU
+
+With `{ toolbar: false }` a figure is a bare canvas, and a page can add its own controls: `figure.targetAxes()` is the axes under the pointer (`zoomCentered`, `resetView`, `grid`, `legend`, `legendShown`, `title` …), `figure.setMode('pan' | 'zoomRegion' | 'inspect')` sets what dragging and hovering do, and `figure.download(format, filename)` saves it.
+
+The `adapter` option of `Plotter` and `setup()` chooses the GPU of new figures, e.g. one of `enumerateAdapters()`. By default it is the first of that list, the low-power one.
 
 ## Maps
 

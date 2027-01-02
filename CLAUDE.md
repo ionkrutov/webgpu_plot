@@ -17,8 +17,8 @@ Use this map instead of exploring the whole tree; open only the files the task n
 - API: `index.ts` (exports), `matlab.ts` (current figure/axes functions), `plotter.ts`
 - Figure: `figure.ts` (DOM, toolbar, mouse, export), `figure-core.ts` (axes tree, render passes, no DOM), `layout.ts`
 - Axes: `axes.ts` (base), `axes2d.ts`, `axes3d.ts`, `geoaxes.ts` (maps, extends 2D)
-- 2D: `line.ts`, `line-gpu.ts`, `contour2d.ts`, `marker.ts`, `artist.ts`
-- 3D: `artists3d.ts`, `box3d.ts` (boxes, waveguides, rings), `gpu-3d.ts`, `shaders3d.ts`
+- 2D: `line.ts`, `line-gpu.ts`, `contour2d.ts`, `marker.ts`, `marker-wgsl.ts` (marker shapes, 2-D and 3-D), `rects.ts`, `rects-gpu.ts` (histogram bars), `heatmap.ts`, `hist-args.ts`, `artist.ts`
+- 3D: `artists3d.ts`, `box3d.ts` (boxes, waveguides, rings), `bars3d.ts` (hist3), `gpu-3d.ts`, `shaders3d.ts`
 - Contours: `contour.ts` (CPU), `contour-gpu.ts` (compute)
 - GPU: `gpu-context.ts` (shared device and pipelines), `gpu-utils.ts`, `shaders.ts` (large, search it rather than read it whole)
 - Maps: `map-tiles.ts` (Mercator, MVT decoding, cache), `map-worker.ts`, `map-gpu.ts`, `map-labels.ts`, `map-style.ts`
@@ -28,7 +28,7 @@ Use this map instead of exploring the whole tree; open only the files the task n
 
 ## Things to know
 
-- Axes decorations go through `Painter` so that screen and PDF share them; the data has a second CPU path for PDF (`line-vector.ts`, `Contour2D.paintVector`), and marker shapes exist both in `shaders.ts` and `vector-export.ts`.
+- Axes decorations go through `Painter` so that screen and PDF share them; the data has a second CPU path for PDF (`line-vector.ts`, `Contour2D.paintVector`), and marker shapes exist both in `marker-wgsl.ts` and `vector-export.ts`.
 - `build.mjs` bundles `map-worker.ts` into the `virtual:map-worker` string.
 - The only font the build uses is `fonts/helvetica/roboto-13281/RobotoRegular-3m4L.ttf`.
 - Add fonts under `fonts/` only with a licence that allows redistribution (Apache, OFL, public domain).

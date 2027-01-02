@@ -3,6 +3,8 @@
 // Compute shaders generate contour segments and dash arc lengths.
 // Orthographic projection; binding 0 is the camera of the Axes3D, binding 1 the artist's Item.
 
+import { markerSdfCode } from "./marker-wgsl.js";
+
 /**
  * Points are vec4f(x, y, z, c) relative to a per-artist origin (float32 precision).
  * x = POINT_GAP marks a missing point; c = -POINT_GAP a missing colour value.
@@ -24,7 +26,7 @@ struct Item {
     clim:   vec4f,   // x: lower colour limit, y: 1 / range
     style:  vec4f,   // x: line half width, y: dash, z: gap, w: marker diameter (px)
     info:   vec4u,   // x: rows (or point count), y: cols, z: line topology, w: stroke uses colormap
-    info2:  vec4u,   // x: face mode, y: marker shape, z: per-point marker size, w: 1 front edges only, 2 closed body
+    info2:  vec4u,   // x: face mode, y: marker shape, z: per-point marker size, w: 1 front edges only, 2 closed body, 4 cut face
 }
 @group(0) @binding(1) var<uniform> it: Item;
 @group(0) @binding(2) var<storage, read> pts: array<vec4f>;
@@ -150,21 +152,23 @@ fn vsTri(@builtin(vertex_index) vi: u32) -> TOut {
     o.pos = u.mvp * vec4f(p, 1.0);
     o.wpos = p;
     o.color = vec4f(rgb * shade, it.fill.a);
-    o.closed = it.info2.w & 2u;
+    o.closed = it.info2.w & 6u;
     // Where bodies touch (a waveguide on its substrate) the cut face has to win over the
     // neighbour's surface in the same plane, or the two flicker through each other.
-    if (o.closed != 0u) {
+    if ((o.closed & 2u) != 0u) {
         var toEye = u.rotC.xyz;
         if (u.cam.x > 0.5) { toEye = u.eye.xyz - box(at(i, j)); }
         if (dot(quadNormal(i, j), toEye) < 0.0) { o.pos = mix(o.pos, toward(o.pos), 0.1); }
     }
+    // The cut face of an opaque body wins over that of a translucent body around it.
+    if ((o.closed & 4u) != 0u && it.fill.a >= 1.0) { o.pos = mix(o.pos, toward(o.pos), 0.2); }
     return o;
 }
 @fragment
 fn fsTri(i: TOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     if (outside(i.wpos)) { discard; }
     // Seeing a closed body from inside means it is cut open: show it as filled, with hatching.
-    if (!front && i.closed != 0u) {
+    if ((i.closed & 4u) != 0u || (!front && i.closed != 0u)) {
         let stripe = (i.pos.x + i.pos.y) % 14.0 < 4.0;
         return vec4f(it.fill.rgb * select(0.8, 0.45, stripe), i.color.a);
     }
@@ -307,21 +311,21 @@ fn vsMarker(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     o.wpos = p;
     return o;
 }
+${markerSdfCode}
 @fragment
 fn fsMarker(i: MOut) -> @location(0) vec4f {
     if (outside(i.wpos)) { discard; }
-    let r = i.prm.x * 0.5;
-    let q = abs(i.local);
-    var d: f32;
-    if (i.prm.y < 0.5) { d = length(i.local) - r; }
-    else if (i.prm.y < 1.5) { d = max(q.x, q.y) - r; }
-    else { d = (q.x + q.y) * 0.70710678 - r; }
+    let sid = u32(i.prm.y + 0.5);
+    // local has y up, the shapes are defined with y down.
+    var d = markerSdf(sid, vec2f(i.local.x, -i.local.y), i.prm.x * 0.5, i.prm.z);
+    var face = i.face;
+    if (markerIsStroke(sid)) { face = i.edge; }
     let outer = clamp(0.5 - d, 0.0, 1.0);
     let inner = clamp(0.5 - (d + i.prm.z), 0.0, 1.0);
     let ring = max(outer - inner, 0.0);
-    let a = i.edge.a * ring + i.face.a * inner;
+    let a = i.edge.a * ring + face.a * inner;
     if (a < 0.004) { discard; }
-    let rgb = (i.edge.rgb * i.edge.a * ring + i.face.rgb * i.face.a * inner) / a;
+    let rgb = (i.edge.rgb * i.edge.a * ring + face.rgb * face.a * inner) / a;
     return vec4f(rgb, a);
 }
 `;

@@ -2,7 +2,7 @@
 
 export { Plotter } from "./plotter.js";
 export { Figure } from "./figure.js";
-export type { ExportFormat } from "./figure.js";
+export type { ExportFormat, InteractionMode } from "./figure.js";
 export { Axes } from "./axes.js";
 export type { HoldState, LegendLocation, LegendOptions, TextOptions, ViewSnapshot } from "./axes.js";
 export { setLatexRenderer } from "./labels.js";
@@ -34,4 +34,7 @@ export { enumerateAdapters } from "./gpu-utils.js";
 export type { AdapterOption } from "./gpu-utils.js";
 
 // MATLAB-style functions: plot, subplot, hold, title, xlabel, ylabel, legend, xlim, ylim, ...
+export { Rects2D } from "./rects.js";
+export type { Rect2D } from "./rects.js";
+export { Heatmap } from "./heatmap.js";
 export * from "./matlab.js";

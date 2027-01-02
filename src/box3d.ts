@@ -17,6 +17,8 @@ export abstract class Solid3D extends Surface3D {
     faceAlpha = 1;
     /** Middle of the bounding box. */
     abstract centre: Vec3;
+    /** Convex hexahedra filling the body; bit 0, 1, 2 of a corner index selects the edge. */
+    abstract readonly pieces: readonly (readonly Vec3[])[];
     constructor(x: Float64Array, y: Float64Array, z: Float64Array, rows: number) {
         super(x, y, z, new Float64Array(x.length).fill(NaN), rows, 2);
         this.faceColor = [0, 0.447, 0.741];
@@ -35,6 +37,7 @@ export abstract class Solid3D extends Surface3D {
  */
 export class Box3D extends Solid3D {
     centre: Vec3;
+    readonly pieces: readonly (readonly Vec3[])[];
 
     constructor(origin: Vec3, a: Vec3, b: Vec3, c: Vec3) {
         const det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
@@ -52,6 +55,8 @@ export class Box3D extends Solid3D {
             return out;
         });
         super(x!, y!, z!, rows);
+        this.pieces = [Array.from({ length: 8 }, (_, n) =>
+            [0, 1, 2].map(k => origin[k]! + (n & 1 ? u[k]! : 0) + (n & 2 ? v[k]! : 0) + (n & 4 ? c[k]! : 0)) as unknown as Vec3)];
         this.centre = [0, 1, 2].map(k => origin[k]! + (a[k]! + b[k]! + c[k]!) / 2) as unknown as Vec3;
     }
 
@@ -64,7 +69,7 @@ export class Box3D extends Solid3D {
 /** Point of a path in the x-y plane. */
 export type Vec2 = readonly [number, number];
 
-interface Sweep { points: Float64Array[]; faces: Float64Array; rows: number; edgeStart: number; edges: number; centre: Vec3 }
+interface Sweep { pieces: Vec3[][]; points: Float64Array[]; faces: Float64Array; rows: number; edgeStart: number; edges: number; centre: Vec3 }
 
 /** Faces and outline of a rectangle of `width` × [z0, z1] swept along a path in the x-y plane. */
 function sweep(path: readonly Vec2[], width: number, z0: number, z1: number, closed: boolean): Sweep {
@@ -120,7 +125,11 @@ function sweep(path: readonly Vec2[], width: number, z0: number, z1: number, clo
         for (const p of path) { lo = Math.min(lo, p[j]); hi = Math.max(hi, p[j]); }
         return (lo + hi) / 2;
     };
+    // One piece per segment: along the path, across it, upwards.
+    const pieces = path.slice(1).map((_, i) =>
+        [0, 1, 2, 3, 4, 5, 6, 7].map(m => corner(i + (m & 1), m & 4 ? (m & 2 ? 3 : 2) : (m & 2 ? 0 : 1))));
     return {
+        pieces,
         points: [0, 1, 2].map(k => Float64Array.from(out, p => p[k]!)),
         faces: values,
         rows, edgeStart, edges: (out.length - edgeStart) / 2, centre: [mid(0), mid(1), (z0 + z1) / 2],
@@ -130,6 +139,7 @@ function sweep(path: readonly Vec2[], width: number, z0: number, z1: number, clo
 /** A waveguide or ring: a rectangular cross-section swept along a path. */
 export class Waveguide3D extends Solid3D {
     centre: Vec3;
+    readonly pieces: readonly (readonly Vec3[])[];
     private readonly edgeStart: number;
     private readonly edges: number;
 
@@ -137,6 +147,7 @@ export class Waveguide3D extends Solid3D {
         const s = sweep(path, width, z0, z1, closed);
         super(s.points[0]!, s.points[1]!, s.points[2]!, s.rows);
         this.c = s.faces;
+        this.pieces = s.pieces;
         this.centre = s.centre;
         this.edgeStart = s.edgeStart;
         this.edges = s.edges;
@@ -155,6 +166,60 @@ export class Waveguide3D extends Solid3D {
 
     protected override drawLines(pass: GPURenderPassEncoder, count: number): void {
         pass.draw(6, count, 0, this.edgeStart / 2);
+    }
+}
+
+/** An axis limit cutting through bodies: the data plane `axis` = `value`, seen from `side` (-1 or 1). */
+export interface CutPlane { axis: number; value: number; side: number }
+
+/** Faces that close a body where the axis limits cut it open. */
+export class Cap3D extends Surface3D {
+    private constructor(x: Float64Array, y: Float64Array, z: Float64Array, private readonly alpha: number) {
+        super(x, y, z, new Float64Array(x.length).fill(NaN), x.length / 2, 2);
+        this.edgeColor = 'none';
+    }
+
+    /** The cut faces of `body` on the given planes, or null if no plane passes through it. */
+    static of(body: Solid3D, planes: readonly CutPlane[]): Cap3D | null {
+        const out: Vec3[] = [];
+        const gap: Vec3 = [NaN, NaN, NaN];
+        for (const { axis, value, side } of planes) {
+            const a = (axis + 1) % 3, b = (axis + 2) % 3;
+            for (const piece of body.pieces) {
+                if (!piece.some(p => p[axis]! < value) || !piece.some(p => p[axis]! > value)) continue;
+                // Where the edges cross the plane.
+                const cut: Vec3[] = [];
+                piece.forEach((p, n) => {
+                    for (const bit of [1, 2, 4]) {
+                        const q = piece[n | bit]!;
+                        if (n & bit || (p[axis]! < value) === (q[axis]! < value)) continue;
+                        const t = (value - p[axis]!) / (q[axis]! - p[axis]!);
+                        cut.push([0, 1, 2].map(k => p[k]! + t * (q[k]! - p[k]!)) as unknown as Vec3);
+                    }
+                });
+                // A convex polygon, counter-clockwise as seen from the camera's side.
+                const ma = cut.reduce((s, p) => s + p[a]!, 0) / cut.length;
+                const mb = cut.reduce((s, p) => s + p[b]!, 0) / cut.length;
+                const angle = (p: Vec3) => side * Math.atan2(p[b]! - mb, p[a]! - ma);
+                cut.sort((p, q) => angle(p) - angle(q));
+                // As a 2-column strip that zig-zags across the polygon.
+                for (let r = 0; r < Math.ceil(cut.length / 2); r++) out.push(cut[(cut.length - r) % cut.length]!, cut[1 + r]!);
+                out.push(gap, gap);
+            }
+        }
+        if (!out.length) return null;
+        const [x, y, z] = [0, 1, 2].map(k => Float64Array.from(out, p => p[k]!));
+        // Denser than a translucent body's own faces, so that the filling is clearly visible.
+        const alpha = body.faceAlpha < 1 ? Math.min(0.9, body.faceAlpha + 0.15) : 1;
+        const cap = new Cap3D(x!, y!, z!, alpha);
+        cap.faceColor = body.faceColor;
+        return cap;
+    }
+
+    override get opacity(): number { return this.alpha; }
+
+    protected override style(view: ViewState3D): Style3D {
+        return { ...super.style(view), hatched: true };
     }
 }
 

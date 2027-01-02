@@ -1,6 +1,6 @@
 export { Plotter } from "./plotter.js";
 export { Figure } from "./figure.js";
-export type { ExportFormat } from "./figure.js";
+export type { ExportFormat, InteractionMode } from "./figure.js";
 export { Axes } from "./axes.js";
 export type { HoldState, LegendLocation, LegendOptions, TextOptions, ViewSnapshot } from "./axes.js";
 export { setLatexRenderer } from "./labels.js";
@@ -26,4 +26,7 @@ export type { LineProps } from "./plot-args.js";
 export { COLOR_ORDER, parseFormat, parseColor } from "./format.js";
 export { enumerateAdapters } from "./gpu-utils.js";
 export type { AdapterOption } from "./gpu-utils.js";
+export { Rects2D } from "./rects.js";
+export type { Rect2D } from "./rects.js";
+export { Heatmap } from "./heatmap.js";
 export * from "./matlab.js";

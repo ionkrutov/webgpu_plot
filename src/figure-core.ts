@@ -171,7 +171,8 @@ export abstract class FigureCore implements FigureHost {
     /** Replaces the content of the current axes with the given series. */
     setData(series: PlotSeries[]): void { this.gca2d().hold(false).plot(series); }
 
-    protected targetAxes(): Axes | null { return this.active ?? this.current ?? this._axes[0] ?? null; }
+    /** The axes that toolbar actions work on: under the pointer, else the current one. */
+    targetAxes(): Axes | null { return this.active ?? this.current ?? this._axes[0] ?? null; }
 
     // =====================================================================
     // GPU resources

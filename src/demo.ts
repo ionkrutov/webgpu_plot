@@ -1,7 +1,7 @@
 import {
     figure, subplot, plot, hold, title, xlabel, ylabel, zlabel, legend, grid, xlim, sgtitle, linkaxes, gca,
     plot3, scatter3, surf, mesh, contour3, colorbar, view, linspace, peaks,
-    MarkerStyle, setLatexRenderer, addrect, parallelepiped, addwaveguide, addring, axis,
+    MarkerStyle, setLatexRenderer, addrect, parallelepiped, addwaveguide, addring, axis, hist, hist3, heatmap, ylim,
 } from "./index";
 import { latexToSvg } from "./latex";
 import type { MarkerShape } from "./index";
@@ -116,11 +116,12 @@ title("addring and addwaveguide");
 xlabel("x (um)"); ylabel("y (um)"); zlabel("z (um)");
 
 // ---- camera and a section through the structure ----
-// Camera as in Blender:
+// Camera: orbit as in Blender.
 //   drag or middle-drag: orbit        Shift-drag or right-drag: pan
 //   wheel or Ctrl-drag: zoom          double-click or Home: reset
 //   keys 1 / 3 / 7: front / right / top (with Shift: opposite), 5: perspective on / off
-// Zoom into a body, or cut it with xlim / ylim / zlim, to see its filled (hatched) inside.
+// The axes box stays in place: zoom and pan change the limits, like scrolling a 2-D plot.
+// Zoom in, or cut a body with xlim / ylim / zlim, to see its filled (hatched) inside.
 figure("#plot_container", { name: "webgpu-plot section demo", width: 1000, height: 560 });
 addrect({ "x span": 4, "y span": 3, "z min": -0.5, "z max": 0, color: "#8c8c8c" });
 addring({ "inner radius": 0.8, "outer radius": 1.1, "z min": 0, "z max": 0.3, color: "#d95319" });
@@ -128,3 +129,25 @@ xlim([-0.4, 2]);   // cuts the structure open
 axis("equal");
 title("section");
 xlabel("x"); ylabel("y"); zlabel("z");
+
+// ---- histograms and heatmap ----
+const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
+const hx = Array.from({ length: 2000 }, gauss);
+const hy = hx.map(v => 0.6 * v + 0.8 * gauss());
+figure("#plot_container", { name: "webgpu-plot statistics demo", width: 1000, height: 760 });
+subplot(2, 2, 1);
+hist(hx, 30);
+title("hist");
+subplot(2, 2, 2);
+hist3(hx, hy, [15, 15], { CDataMode: "auto" });
+title("hist3");
+subplot(2, 2, 3);
+heatmap(["a", "b", "c", "d"], ["p", "q", "r"], [[1, 2, 3, 4], [8, 6, 4, 2], [3, 9, 5, 7]], { Title: "heatmap" });
+subplot(2, 2, 4);
+hold("on");
+["o", "+", "*", ".", "x", "_", "|", "s", "d", "^", "v", ">", "<", "p", "h"].forEach((m, i) => {
+    plot([i + 1], [2], "b" + m, { MarkerSize: 16 });
+    plot([i + 1], [1], "k" + m, { MarkerSize: 16, MarkerFaceColor: "y" });
+});
+ylim([0, 3]);
+title("markers");

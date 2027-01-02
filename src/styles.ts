@@ -1,3 +1,4 @@
+import type { AdapterOption } from "./gpu-utils.js";
 import type { Interpreter } from "./labels.js";
 
 // ---------------------------------------------------------------------------
@@ -159,6 +160,13 @@ export interface PlotterOptions {
     paddingRight?: number;
     /** Visual style for grid lines and background. Defaults match ggplot2 theme_gray. */
     style?: PlotStyle;
+
+    /**
+     * The GPU figures start with, e.g. one of enumerateAdapters(), or
+     * { label: 'Default', powerPreference: undefined } for the browser's choice.
+     * Default: the first of enumerateAdapters(), the low-power one.
+     */
+    adapter?: AdapterOption;
 }
 
 // ---------------------------------------------------------------------------
@@ -198,6 +206,7 @@ export interface ResolvedOptions {
     paddingRight: number;
     style: PlotStyle;
     interpreter: Interpreter;
+    adapter?: AdapterOption | undefined;
 }
 
 // ---------------------------------------------------------------------------

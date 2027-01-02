@@ -1,4 +1,5 @@
 /// <reference types="@webgpu/types" />
+import { rectShaderCode } from "./rects-gpu.js";
 import {
     blitShaderCode, shaderCode, seriesLineShaderCode,
     computeShaderCode, markerComputeShaderCode, markerShaderCode,
@@ -42,6 +43,7 @@ export class GpuContext {
     readonly linePipeline: GPURenderPipeline;
     readonly seriesLinePipeline: GPURenderPipeline;
     readonly markerRenderPipeline: GPURenderPipeline;
+    readonly rectPipeline: GPURenderPipeline;
     readonly blitPipeline: GPURenderPipeline;
     readonly solidComputePipeline: GPUComputePipeline;
     readonly markerComputePipeline: GPUComputePipeline;
@@ -128,6 +130,15 @@ export class GpuContext {
                 }],
             },
             fragment: { module: markerModule, entryPoint: 'fsMarker', targets: [{ format: fmt, blend: alphaBlend }] },
+            primitive: { topology: 'triangle-list' },
+            multisample: { count: MSAA_SAMPLES },
+        });
+
+        const rectModule = device.createShaderModule({ code: rectShaderCode });
+        this.rectPipeline = device.createRenderPipeline({
+            layout: 'auto',
+            vertex: { module: rectModule, entryPoint: 'vsRect' },
+            fragment: { module: rectModule, entryPoint: 'fsRect', targets: [{ format: fmt, blend: alphaBlend }] },
             primitive: { topology: 'triangle-list' },
             multisample: { count: MSAA_SAMPLES },
         });

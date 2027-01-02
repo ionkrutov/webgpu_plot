@@ -39,6 +39,7 @@ export class Plotter {
             paddingRight:          opts.paddingRight ?? 20,
             style,
             interpreter:           opts.interpreter ?? 'none',
+            adapter:               opts.adapter,
         };
         this.fontSource = { url: opts.fontUrl, data: opts.font };
     }

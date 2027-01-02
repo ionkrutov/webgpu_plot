@@ -31,11 +31,12 @@ title("addring and addwaveguide");
 xlabel("x (um)"); ylabel("y (um)"); zlabel("z (um)");
 
 // %% A section: xlim cuts the structure open and shows it is filled
-// Camera as in Blender:
+// Camera: orbit as in Blender.
 //   drag or middle-drag: orbit        Shift-drag or right-drag: pan
 //   wheel or Ctrl-drag: zoom          double-click or Home: reset
 //   keys 1 / 3 / 7: front / right / top (with Shift: opposite), 5: perspective on / off
-// Zoom into a body, or cut it with xlim / ylim / zlim, to see its filled (hatched) inside.
+// The axes box stays in place: zoom and pan change the limits, like scrolling a 2-D plot.
+// Zoom in, or cut a body with xlim / ylim / zlim, to see its filled (hatched) inside.
 figure();
 addrect({ "x span": 4, "y span": 3, "z min": -0.5, "z max": 0, color: "#8c8c8c" });
 addring({ "inner radius": 0.8, "outer radius": 1.1, "z min": 0, "z max": 0.3, color: "#d95319" });

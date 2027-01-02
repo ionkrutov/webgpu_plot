@@ -94,6 +94,9 @@ export abstract class Axes {
     abstract scatter(x: AxisData, y: AxisData, ...rest: unknown[]): Line[];
     abstract hold(state?: HoldState): this;
     abstract cla(): this;
+    /** Whether the legend is on. */
+    get legendShown(): boolean { return false; }
+
     abstract grid(state?: HoldState): this;
     abstract legend(...args: Array<string | false | LegendOptions>): this;
     abstract axis(mode: 'equal' | 'auto' | 'tight'): this;

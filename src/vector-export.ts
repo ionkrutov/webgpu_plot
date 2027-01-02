@@ -113,14 +113,15 @@ export class PdfPainter implements VectorPainter {
             return [R * Math.sin(a), -R * Math.cos(a)];
         }).flat());
 
-        // Line-like markers are filled with the edge colour.
+        // Line-like markers are filled with the edge colour and are ew wide.
+        const hw = ew / 2;
         const strokes: Record<number, () => string> = {
-            1: () => `${box(ew, r)} ${box(r, ew)}`,
-            2: () => `${box(ew, r)} ${box(r, ew)} ${tilted(ew, r)} ${tilted(r, ew)}`,
+            1: () => `${box(hw, r)} ${box(r, hw)}`,
+            2: () => `${box(hw, r)} ${box(r, hw)} ${tilted(hw, r)} ${tilted(r, hw)}`,
             3: () => circle(r * 0.35),
-            4: () => `${tilted(ew, r)} ${tilted(r, ew)}`,
-            5: () => box(r, ew),
-            6: () => box(ew, r),
+            4: () => `${tilted(hw, r)} ${tilted(r, hw)}`,
+            5: () => box(r, hw),
+            6: () => box(hw, r),
         };
         const side = r * Math.sqrt(3) / 2;
         const shapes: Record<number, () => string> = {
@@ -131,7 +132,7 @@ export class PdfPainter implements VectorPainter {
             11: () => polygon([r, 0, -r / 2, side, -r / 2, -side]),
             12: () => polygon([-r, 0, r / 2, -side, r / 2, side]),
             13: () => star(5, 0.382),
-            14: () => star(6, 0.45),
+            14: () => star(6, 0.57735),
         };
 
         this.cell(() => {
