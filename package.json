@@ -1,6 +1,6 @@
 {
   "name": "webgpu-plot",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "WebGPU-accelerated 2D and 3D plotting with a MATLAB-like API (plot, subplot, surf, mesh, contour, ...)",
   "type": "module",
   "main": "./dist/webgpu-plot.js",
